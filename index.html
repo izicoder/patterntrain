@@ -16,11 +16,11 @@ body{font:11px/1.3 system-ui,"Segoe UI",sans-serif;color:var(--tx);overflow:hidd
 
 
 .body{position:absolute;inset:0;display:flex;justify-content:space-between}
-aside{width:222px;padding:5px;overflow-y:auto;position:relative;z-index:2;background:var(--face)}
+aside{width:278px;padding:5px;overflow-y:auto;position:relative;z-index:2;background:var(--face)}
 #L{border-right:1px solid var(--lo)}#R{width:148px}#R{border-left:1px solid var(--lo)}
 fieldset{margin:0 0 5px;padding:2px 6px 5px;border:1px solid #2a2d3a;border-radius:3px;box-shadow:1px 1px 0 #07080b}
 legend{color:var(--bl);padding:0 3px;font-weight:700}
-.r{display:grid;grid-template-columns:72px 1fr;align-items:center;gap:4px;margin:2px 0;min-height:20px}
+.r{display:grid;grid-template-columns:108px minmax(0,1fr);align-items:center;gap:5px;margin:4px 0;min-height:20px}
 .r label{color:var(--mu);white-space:nowrap}
 .c{display:flex;align-items:center;gap:4px;min-width:0}
 .c input[type=range]{flex:1;min-width:0;height:14px;margin:0;accent-color:#3b82f6}
@@ -64,7 +64,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-acti
 </div>
 <script>
 const $=id=>document.getElementById(id),rnd=Math.random;
-const D={keymode:6,bpm:180,snap:4,diff:5,type:"mixed",len:0,speed:24,cw:34,skin:"bar",hitpos:440,od:8,metVol:50,hitVol:30,offset:0,aoff:0,keys:null};
+const D={keymode:6,bpm:180,snap:4,diff:5,type:"mixed",len:0,speed:24,cw:34,skin:"bar",hitpos:440,od:8,offset:0,keys:null};
 const KD={4:"dfjk",5:"df jk",6:"sdfjkl",7:"sdf jkl",8:"asdfjkl;",9:"asdf jkl;",10:"asdfvnjkl;"};
 let S={...D};
 try{Object.assign(S,JSON.parse(localStorage.getItem("m6k")||"{}"))}catch(e){}
@@ -92,11 +92,8 @@ const F=[
 ["Stage","hitpos","Judgement line","rng",240,480],
 ["Stage","skin","Skin","sel",[["bar","Bars"],["circle","Circles"],["arrow","Arrows"]]],
 ["Stage","od","Overall difficulty","rng",0,10],
-["Audio","metVol","Click volume","rng",0,100],
-["Audio","hitVol","Hit sound volume","rng",0,100],
-["Audio","offset","Input offset (ms)","num",-400,400],
-["Audio","aoff","Click offset (ms)","num",-400,400]];
-const HELP={keymode:"How many lanes to play. Changing it resets the lane key bindings.",bpm:"Metronome speed in beats per minute.",snap:"How many notes fit in one beat. Every spacing smaller than 1/4 gets quiet ticks between the main beats.",diff:"Higher values create more simultaneous notes and denser patterns.",type:"The kind of pattern the trainer generates.",len:"How long the run lasts. Set 0 for an endless run.",speed:"How fast notes travel down the playfield. This does not change BPM.",cw:"The visual width of each lane.",hitpos:"Vertical position of the receptors. Higher number puts them lower on screen.",skin:"Choose bars, circles, or arrows for the notes and receptors.",od:"Tightens the judgement windows as it goes up.",metVol:"Volume of the beat click and the quieter subdivision ticks.",hitVol:"Volume of the sound when you press a lane.",offset:"Your input timing adjustment. Use a positive value if you usually tap late.",aoff:"Moves the metronome click forward or back without moving notes."};
+["Timing","offset","Input offset (ms)","num",-400,400]];
+const HELP={keymode:"How many lanes to play. Changing it resets the lane key bindings.",bpm:"Tempo in beats per minute.",snap:"How many notes fit in one beat. A soft click plays on every division, even if there is no note.",diff:"Higher values create more simultaneous notes and denser patterns.",type:"The kind of pattern the trainer generates.",len:"How long the run lasts. Set 0 for an endless run.",speed:"How fast notes travel down the playfield. This does not change BPM.",cw:"The visual width of each lane.",hitpos:"Vertical position of the receptors. Higher number puts them lower on screen.",skin:"Choose bars, circles, or arrows for the notes and receptors.",od:"Tightens the judgement windows as it goes up.",offset:"Your input timing adjustment. Use a positive value if you usually tap late."};
 const NAMES=["MAX","300","200","100","50","Miss"],JC=["#9ff0ff","#ffe066","#8fe05a","#5aa8ff","#c0a4ff","#ff6070"],WT=[1,1,2/3,1/3,1/6,0];
 /* lazer: DifficultyRange(od, {22.4,19.4,13.9} ...), then floor(x)+0.5 (ManiaHitWindows.cs:12-17,154-159) */
 const WR=[[22.4,19.4,13.9],[64,49,34],[97,82,67],[127,112,97],[151,136,121],[188,173,158]];
@@ -154,10 +151,7 @@ function alignClock(){if(!ac)return;try{const ts=ac.getOutputTimestamp&&ac.getOu
 function sampleClock(pn){if(!ac||pn-clkSample<250)return;clkSample=pn;try{const ts=ac.getOutputTimestamp&&ac.getOutputTimestamp();if(!ts||!(ts.contextTime>0)||!(ts.performanceTime>0))return;const d=ts.contextTime-ts.performanceTime/1000-clkOff;clkOff+=Math.max(-.001,Math.min(.001,d*.1))}catch(e){}}
 function clock(){const n=performance.now()/1000+clkOff;if(n<lastClock)return lastClock;lastClock=n;return n}
 function evTime(e){let t=e.timeStamp;if(!t)return clock();if(t>1e12)t-=Date.now()-performance.now();return t/1000+clkOff}
-/* song time -> AudioContext render time, so the sound is heard at the song time */
-function audioTime(song){return Math.max(ac.currentTime,song+ac.currentTime-clock())}
-function tone(t,f,v,dur){if(v<=0)return;const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;const a=v/100;g.gain.setValueAtTime(a*a*.9,t);g.gain.exponentialRampToValueAtTime(.0001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur+.02)}
-function metTick(t,accent,sub,v){v=v==null?S.metVol:v;if(v<=0)return;const o=ac.createOscillator(),g=ac.createGain(),a=v/100,level=a*a*(sub?.10:accent?.38:.28),dur=sub?.028:.055;o.type="sine";o.frequency.value=sub?440:accent?880:660;g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(level,t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur+.02)}
+function divisionTick(t){const o=ac.createOscillator(),g=ac.createGain(),dur=.04;o.type="sine";o.frequency.value=600;g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(.05,t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur+.02)}
 
 /* ---------- pattern generator ---------- */
 function pick(n,ex=[]){const p=[];for(let i=0;i<S.keymode;i++)if(!ex.includes(i))p.push(i);const o=[];while(o.length<n&&p.length)o.push(p.splice(rnd()*p.length|0,1)[0]);return o}
@@ -196,9 +190,8 @@ function reg(i,ms){
  J.last={t:NAMES[i],ms,c:JC[i],at:performance.now()};
 }
 function press(i,when){
- audio();const now=when!=null?when:clock();
+ const now=when!=null?when:clock();
  if(CAL){calTap(now);return}
- tone(audioTime(now),900,S.hitVol,.035);
  if(!J||J.over)return;
  const t=now-S.offset/1000,W=WINS;let b=null;
  for(let k=J.head;k<J.notes.length;k++){const n=J.notes[k];if(n.l!==i||n.d||n.hh)continue;if(n.t-t<W[5]/1000&&t-n.t<=W[4]/1000&&(!b||n.t<b.t))b=n}
@@ -224,11 +217,10 @@ function start(){
  if(CAL)calEnd();
  audio();alignClock();const beat=60/S.bpm,t0=clock()+.4;
  G={mix:0,lm:0,tc:0,alt:0,prev:null,cur:S.type};
- J={t0,beat,step:beat/S.snap,ns:t0+4*beat,gi:0,mb:0,ms:0,notes:[],head:0,live:0,lnEnd:new Array(S.keymode).fill(-1),c:[0,0,0,0,0,0],sum:0,tot:0,combo:0,max:0,en:0,es:0,eq:0,ee:0,over:false,gen:true,last:null};
+ J={t0,beat,step:beat/S.snap,ns:t0+4*beat,gi:0,mi:0,notes:[],head:0,live:0,lnEnd:new Array(S.keymode).fill(-1),c:[0,0,0,0,0,0],sum:0,tot:0,combo:0,max:0,en:0,es:0,eq:0,ee:0,over:false,gen:true,last:null};
  $("ov").classList.add("h");
- J.timer=setInterval(()=>{const nowS=clock(),lat=ac.currentTime-nowS,clickOffset=S.aoff/1000;
-  while(J.t0+J.mb*J.beat+clickOffset<nowS+.15){const target=J.t0+J.mb*J.beat+clickOffset;metTick(Math.max(ac.currentTime,target+lat),J.mb%4===0,false);J.mb++}
-  if(S.snap>1)while(J.t0+J.ms*J.step+clickOffset<nowS+.15){const target=J.t0+J.ms*J.step+clickOffset,beatPhase=J.ms*J.step/J.beat;if(Math.abs(beatPhase-Math.round(beatPhase))>.001)metTick(Math.max(ac.currentTime,target+lat),false,true);J.ms++}},25);
+ J.timer=setInterval(()=>{const nowS=clock(),lat=ac.currentTime-nowS;
+  while(J.t0+J.mi*J.step<nowS+.15){const target=J.t0+J.mi*J.step;divisionTick(Math.max(ac.currentTime,target+lat));J.mi++}},25);
  uiDirty=true;updateLive();
 }
 function stop(){
@@ -257,7 +249,7 @@ function calStart(){
  if(J&&!J.over)stop();audio();alignClock();
  CAL={t0:clock()+.5,beat:.6,mb:0,taps:[],n:16};
  CAL.timer=setInterval(()=>{if(!CAL)return;const nowS=clock(),lat=ac.currentTime-nowS;
-  while(CAL.mb<CAL.n+2&&CAL.t0+CAL.mb*CAL.beat<nowS+.15){const target=CAL.t0+CAL.mb*CAL.beat;metTick(Math.max(ac.currentTime,target+lat),CAL.mb%4===0,false,Math.max(S.metVol,60));CAL.mb++}},25);
+  while(CAL.mb<CAL.n+2&&CAL.t0+CAL.mb*CAL.beat<nowS+.15){const target=CAL.t0+CAL.mb*CAL.beat;divisionTick(Math.max(ac.currentTime,target+lat));CAL.mb++}},25);
  card("Calibrating","<p>Tap any lane key, Space or click along with the clicks. <b id=cn>0</b> / 16</p><button class=btn id=cx>Cancel</button>");
  $("cx").onclick=calEnd;
 }
@@ -282,7 +274,7 @@ addEventListener("keydown",e=>{
  if(e.key==="Escape"){CAL?calEnd():stop();return}
  if(CAL&&(e.key===" "||e.key==="Enter")){e.preventDefault();calTap(evTime(e));return}
  const i=S.keys.indexOf(e.key.toLowerCase());
- if(i>=0){e.preventDefault();if(!e.repeat){audio();press(i,evTime(e))}return}
+ if(i>=0){e.preventDefault();if(!e.repeat)press(i,evTime(e));return}
  if(e.key==="Enter"&&(!J||J.over)&&e.target.tagName!=="BUTTON"){e.preventDefault();start()}
 });
 addEventListener("keyup",e=>{const i=S.keys.indexOf(e.key.toLowerCase());if(i>=0){e.preventDefault();release(i,evTime(e))}});
@@ -290,7 +282,7 @@ const ptr=new Map(),cv=$("cv"),g=cv.getContext("2d");
 cv.addEventListener("pointerdown",e=>{
  if(CAL){e.preventDefault();audio();calTap(evTime(e));return}
  if(!L.lw)return;const i=Math.floor((e.offsetX-L.fx)/L.lw);
- if(i>=0&&i<S.keymode){e.preventDefault();audio();ptr.set(e.pointerId,i);cv.setPointerCapture&&cv.setPointerCapture(e.pointerId);press(i,evTime(e))}
+ if(i>=0&&i<S.keymode){e.preventDefault();ptr.set(e.pointerId,i);cv.setPointerCapture&&cv.setPointerCapture(e.pointerId);press(i,evTime(e))}
 });
 const pu=e=>{const i=ptr.get(e.pointerId);if(i!=null){ptr.delete(e.pointerId);release(i,evTime(e))}};
 cv.addEventListener("pointerup",pu);cv.addEventListener("pointercancel",pu);
