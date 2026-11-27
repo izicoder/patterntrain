@@ -1,28 +1,24 @@
 ﻿# osu!mania Finger Trainer
 
-A lightweight browser trainer for osu!mania finger control. It generates playable patterns against a metronome and judges keyboard or multitouch input. There is no music, beatmap, build step, or external dependency.
+A little browser thing for warming up your osu!mania fingers. Pick a pattern, turn on the metronome, and try to keep up. No songs, beatmaps, installs, or setup.
 
-**Play now:** <https://izicoder.github.io/patterntrain/>
+**[Give it a go](https://izicoder.github.io/patterntrain/)**
 
-## Features
+## What’s in it
 
-- 4–10 key modes with configurable patterns, BPM, snap, difficulty, and session length
-- Adjustable scroll speed, column width, hit position, OD, and note skin
-- Keyboard and multitouch play with configurable key bindings
-- Metronome, hit sounds, input offset, and tap calibration
-- Live judgements, accuracy, combo, and timing statistics
-- Settings saved in the browser
+- 4–10 keys, with a bunch of pattern styles to pick from
+- Set your BPM, scroll speed, snap, difficulty, and session length
+- Play on your keyboard or tap the lanes
+- Tweak your keys, hit sounds, and timing offset; run a quick calibration if you like
+- See your accuracy, combo, judgements, and timing as you play
+- Your settings stick around in your browser
 
-## Run locally
+## Playing
 
-Open [`index.html`](index.html) in a browser, or serve this folder with any static file server. The app is self-contained in that file.
+Hit **Enter** to start, then use the lane keys shown on the left. **Esc** stops the run. You can also click or touch the lanes. In odd key modes, **Space** is one of the lanes.
 
-## Controls
+## Running it yourself
 
-- Press the displayed lane keys to play; click or touch lanes for pointer input.
-- Press **Enter** to start and **Esc** to stop.
-- In an odd key mode, **Space** is a lane key.
+Open [`index.html`](index.html). That’s the whole app: no build step, dependencies, or setup. A static file server works too.
 
-## Project notes
-
-[`LAZER_NOTES.md`](LAZER_NOTES.md) records the osu!lazer behaviour and rendering measurements used by the trainer. The app is a practice tool and does not load osu! beatmaps or audio.
+The [lazer notes](LAZER_NOTES.md) explain which osu!lazer behaviours the trainer follows. It’s a finger trainer, so it doesn’t load songs or beatmaps.
