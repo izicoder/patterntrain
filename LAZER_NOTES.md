@@ -154,7 +154,7 @@ edge on `H * hitpos / 480` (`index.html:279, 285-289`). Orientation and edge are
 | Key light | black gradient, height 110 (`DefaultKeyArea.cs:49,52,109`) | lane-colour gradient, height `3.2*lw` (`index.html:323-324`) | custom, per spec |
 | Column width | 80 units (50 in ours) | `cw` default 34 | user setting |
 | Note height (default skin) | `NOTE_HEIGHT = 12` (`Skinning/Default/DefaultNotePiece.cs:22`) -> 7.5 units | `max(12, 0.3*lw)` px (`index.html:288`) | custom skin |
-| Beat lines | inside the hit-object area, so only above the line (`Stage.cs:97-113`), every beat with 4th stronger | drawn across the full stage, including below the line (`index.html:317-321`) | **mismatch**: clip to `y <= hy` |
+| Beat lines | inside the hit-object area, so only above the line (`Stage.cs:97-113`), every beat with 4th stronger | clipped from each beat line to the judgement line (`index.html`, render loop) | matches |
 | Column colours | Argon: 6K pink/orange/green/cyan/orange/pink (`Skinning/Argon/ManiaArgonSkinTransformer.cs:248-264`) | 6K W B W W B W (`index.html:282`) | **intentional** legacy palette from the project spec |
 | Combo position | Argon: top centre, Y = 200/768 = 26% (`ManiaArgonSkinTransformer.cs:52-58`) | 35% of H (`index.html:340`) | custom, per spec |
 
