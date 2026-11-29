@@ -474,16 +474,21 @@ function playDivisionClick(time) {
     const duration = 0.04;
 
     osc.type = "sine";
-    osc.frequency.value = 600;
 
+    // Subtle pitch drop gives the click a crisper, woodblock-like attack
+    osc.frequency.setValueAtTime(750, time);
+    osc.frequency.exponentialRampToValueAtTime(550, time + duration);
+
+    // Increased peak volume from 0.05 to 0.25
     gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(0.05, time + 0.006);
+    gain.gain.linearRampToValueAtTime(0.25, time + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
 
     osc.connect(gain).connect(audioContext.destination);
     osc.start(time);
     osc.stop(time + duration + 0.02);
 }
+
 
 // =============================================================================
 // 7. PATTERN GENERATOR
