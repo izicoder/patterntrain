@@ -1,21 +1,36 @@
+/**
+ * 6K / Multi-key Finger Trainer
+ * osu!mania-style rhythm training tool
+ *
+ * Cleaned & documented for maintainability.
+ * Original logic preserved 1:1.
+ */
+
+// =============================================================================
+// 1. HELPERS & DEFAULTS
+// =============================================================================
+
 const $ = (id) => document.getElementById(id);
-const rnd = Math.random;
-const D = {
+const random = Math.random;
+
+const DEFAULTS = {
     keymode: 6,
     bpm: 180,
     snap: 4,
     diff: 5,
     type: "mixed",
-    len: 0,
+    len: 0,          // 0 = endless
     speed: 24,
-    cw: 34,
+    cw: 34,          // column / lane width
     skin: "bar",
     hitpos: 440,
-    od: 8,
-    offset: 0,
+    od: 8,           // overall difficulty
+    offset: 0,       // input offset in ms
     keys: null,
 };
-const KD = {
+
+// Default key bindings per keymode
+const DEFAULT_KEY_BINDINGS = {
     4: "dfjk",
     5: "df jk",
     6: "sdfjkl",
@@ -24,32 +39,9 @@ const KD = {
     9: "asdf jkl;",
     10: "asdfvnjkl;",
 };
-let S = { ...D };
-try {
-    Object.assign(S, JSON.parse(localStorage.getItem("m6k") || "{}"));
-} catch (e) { }
-S.keymode = Math.max(4, Math.min(10, parseInt(S.keymode) || 6));
-if (!(S.speed >= 5 && S.speed <= 40)) {
-    S.speed = D.speed;
-}
-if (!(S.hitpos >= 240 && S.hitpos <= 480)) {
-    S.hitpos = D.hitpos;
-}
-if (!(S.cw >= 15 && S.cw <= 80)) {
-    S.cw = D.cw;
-}
-if (!(S.od >= 0 && S.od <= 10)) {
-    S.od = D.od;
-}
-if (!Array.isArray(S.keys) || S.keys.length !== S.keymode) {
-    S.keys = KD[S.keymode].split("");
-}
-const save = () => {
-    try {
-        localStorage.setItem("m6k", JSON.stringify(S));
-    } catch (e) { }
-};
-const RICE = [
+
+// Rice (non-LN) pattern types
+const RICE_TYPES = [
     ["mixed", "Mixed (switches)"],
     ["random", "Random"],
     ["stream", "Streams"],
@@ -62,25 +54,47 @@ const RICE = [
     ["bracket", "Brackets"],
     ["anchor", "Anchor"],
 ];
-const LNT = [
+
+// Long-note pattern types
+const LN_TYPES = [
     ["ln_mixed", "LN mixed"],
     ["ln_hold", "LN holds"],
     ["ln_stream", "LN streams"],
     ["ln_roll", "LN rolls"],
 ];
-const MIN = { handstream: 6, bracket: 6 };
-const typesFor = (km) => [...RICE, ...LNT].filter((t) => !(MIN[t[0]] > km));
-const SNAPS = [
-    [0.5, "1/2"],
-    [1, "1/4"],
-    [1.5, "1/6"],
-    [2, "1/8"],
-    [3, "1/12"],
-    [4, "1/16"],
-    [6, "1/24"],
-    [8, "1/32"],
+
+// Minimum keymode required for certain patterns
+const MIN_KEYMODE = {
+    handstream: 6,
+    bracket: 6,
+};
+
+// Available pattern types for a given keymode
+const typesFor = (keymode) =>
+    [...RICE_TYPES, ...LN_TYPES].filter((t) => !(MIN_KEYMODE[t[0]] > keymode));
+
+// Judgement names, colors, and scoring weights
+const JUDGE_NAMES = ["MAX", "300", "200", "100", "50", "Miss"];
+const JUDGE_COLORS = ["#9ff0ff", "#ffe066", "#8fe05a", "#5aa8ff", "#c0a4ff", "#ff6070"];
+const JUDGE_WEIGHTS = [1, 1, 2 / 3, 1 / 3, 1 / 6, 0];
+
+/**
+ * Hit window ranges (from osu!lazer ManiaHitWindows).
+ * Format: [od0, od5, od10] for each judgement tier.
+ * Windows are calculated with: floor(interpolated) + 0.5
+ */
+const WINDOW_RANGES = [
+    [22.4, 19.4, 13.9],  // MAX
+    [64, 49, 34],        // 300
+    [97, 82, 67],        // 200
+    [127, 112, 97],      // 100
+    [151, 136, 121],     // 50
+    [188, 173, 158],     // Miss
 ];
-const F = [
+
+// Settings fields definition for the UI
+// [group, key, label, type, min/options, max]
+const SETTINGS_FIELDS = [
     ["Pattern", "keymode", "Key mode", "num", 4, 10],
     ["Pattern", "bpm", "Tempo (BPM)", "num", 40, 400],
     ["Pattern", "snap", "Note spacing", "num", 1, 64],
@@ -104,7 +118,8 @@ const F = [
     ["Stage", "od", "Overall difficulty", "rng", 0, 10],
     ["Input timing", "offset", "Input offset (ms)", "num", -400, 400],
 ];
-const HELP = {
+
+const HELP_TEXT = {
     keymode: "How many lanes to play. Changing it resets the lane key bindings.",
     bpm: "Tempo in beats per minute.",
     snap: "How many notes fit in one beat. A soft click plays on every division, even if there is no note.",
@@ -113,1107 +128,1339 @@ const HELP = {
     len: "How long the run lasts. Set 0 for an endless run.",
     speed: "How fast notes travel down the playfield. This does not change BPM.",
     cw: "The visual width of each lane.",
-    hitpos:
-        "Vertical position of the receptors. Higher number puts them lower on screen.",
+    hitpos: "Vertical position of the receptors. Higher number puts them lower on screen.",
     skin: "Choose bars, circles, or arrows for the notes and receptors.",
     od: "Tightens the judgement windows as it goes up.",
-    offset:
-        "Your input timing adjustment. Use a positive value if you usually tap late.",
+    offset: "Your input timing adjustment. Use a positive value if you usually tap late.",
 };
-const NAMES = ["MAX", "300", "200", "100", "50", "Miss"];
-const JC = ["#9ff0ff", "#ffe066", "#8fe05a", "#5aa8ff", "#c0a4ff", "#ff6070"];
-const WT = [1, 1, 2 / 3, 1 / 3, 1 / 6, 0];
-/* lazer: DifficultyRange(od, {22.4,19.4,13.9} ...), then floor(x)+0.5 (ManiaHitWindows.cs:12-17,154-159) */
-const WR = [
-    [22.4, 19.4, 13.9],
-    [64, 49, 34],
-    [97, 82, 67],
-    [127, 112, 97],
-    [151, 136, 121],
-    [188, 173, 158],
-];
-let WINS = [0, 0, 0, 0, 0, 0];
-function calcWins() {
-    const o = S.od;
-    WINS = WR.map(
-        (r) =>
-            Math.floor(
-                o <= 5
-                    ? r[0] + (o / 5) * (r[1] - r[0])
-                    : r[1] + ((o - 5) / 5) * (r[2] - r[1]),
-            ) + 0.5,
-    );
-}
-calcWins();
-let J = null;
-let G = null;
-let CAL = null;
-let ac = null;
-let rebind = -1;
-let lastUI = 0;
-let clkOff = 0;
-let clkSample = 0;
-let lastClock = -1e9;
-let uiDirty = true;
-let shownType = "";
-let PPS = 0;
-const L = { lw: 0, km: 6, tot: 0, fx: 0, hy: 0 };
-const FONT = { judge: "", ms: "" };
 
-/* ---------- settings UI ---------- */
-const grp = {};
-const toUI = (k, v) => (k === "snap" ? v * 4 : v);
-const fromUI = (k, v) => (k === "snap" ? v / 4 : v);
-function showV(k) {
-    const v = $("v_" + k);
-    if (v) {
-        v.textContent = Math.round(11485 / S.speed) + " ms";
-    }
-    const n = $("n_" + k);
-    if (n && document.activeElement !== n) {
-        n.value = toUI(k, S[k]);
-    }
-    const r = $("i_" + k);
-    if (r && r.type === "range") {
-        r.value = S[k];
-    }
+// =============================================================================
+// 2. SETTINGS STATE
+// =============================================================================
+
+let settings = { ...DEFAULTS };
+
+try {
+    Object.assign(settings, JSON.parse(localStorage.getItem("m6k") || "{}"));
+} catch (e) { }
+
+// Clamp / validate loaded settings
+settings.keymode = Math.max(4, Math.min(10, parseInt(settings.keymode) || 6));
+if (!(settings.speed >= 5 && settings.speed <= 40)) settings.speed = DEFAULTS.speed;
+if (!(settings.hitpos >= 240 && settings.hitpos <= 480)) settings.hitpos = DEFAULTS.hitpos;
+if (!(settings.cw >= 15 && settings.cw <= 80)) settings.cw = DEFAULTS.cw;
+if (!(settings.od >= 0 && settings.od <= 10)) settings.od = DEFAULTS.od;
+if (!Array.isArray(settings.keys) || settings.keys.length !== settings.keymode) {
+    settings.keys = DEFAULT_KEY_BINDINGS[settings.keymode].split("");
 }
-F.forEach(([gr, k, l, t, a, b]) => {
-    let fs = grp[gr];
-    if (!fs) {
-        fs = grp[gr] = document.createElement("fieldset");
-        fs.innerHTML = "<legend>" + gr + "</legend>";
-        $("ctl").appendChild(fs);
-    }
-    const d = document.createElement("div");
-    d.className = "r";
-    const opts = k === "type" ? typesFor(S.keymode) : a;
-    const num = (cls) =>
-        "<input id=n_" +
-        k +
-        " type=number class=" +
-        cls +
-        " min=" +
-        a +
-        " max=" +
-        b +
-        " step=1>";
-    d.title = HELP[k];
-    d.innerHTML =
-        "<label title='" +
-        HELP[k] +
-        "'>" +
-        l +
-        "</label><div class=c title='" +
-        HELP[k] +
-        "'>" +
-        (t === "sel"
-            ? "<select id=i_" +
-            k +
-            ">" +
-            opts
-                .map((o) => "<option value='" + o[0] + "'>" + o[1] + "</option>")
-                .join("") +
-            "</select>"
-            : t === "num"
-                ? num("nf")
-                : "<input id=i_" +
-                k +
-                " type=range min=" +
-                a +
-                " max=" +
-                b +
-                " step=1>" +
-                num("nb") +
-                (k === "speed" ? "<span id=v_speed></span>" : "")) +
-        "</div>";
-    fs.appendChild(d);
-    const sl = $("i_" + k);
-    const nb = $("n_" + k);
-    const set = (v) => {
-        S[k] = fromUI(k, v);
-        showV(k);
-        save();
-        if (k === "od") {
-            calcWins();
-        }
-        if (k === "cw" || k === "hitpos" || k === "speed" || k === "keymode") {
-            layout();
-        }
-        k === "keymode" ? applyKm(true) : info();
-    };
-    if (t === "sel") {
-        sl.value = S[k];
-        sl.oninput = () => {
-            S[k] = sl.value;
-            save();
-            info();
-        };
-        sl.onchange = () => sl.blur();
-    }
-    if (t === "rng") {
-        sl.value = S[k];
-        sl.oninput = () => set(+sl.value);
-        sl.onchange = () => sl.blur();
-    }
-    if (nb) {
-        nb.value = toUI(k, S[k]);
-        nb.oninput = () => {
-            const n = parseFloat(nb.value);
-            if (!isNaN(n) && n >= a && n <= b) {
-                set(n);
-            }
-        };
-        nb.onchange = () => {
-            const n = parseFloat(nb.value);
-            set(isNaN(n) ? toUI(k, D[k]) : Math.max(a, Math.min(b, n)));
-            nb.value = toUI(k, S[k]);
-        };
-        nb.onkeydown = (e) => {
-            if (e.key === "Enter") {
-                nb.blur();
-            }
-        };
-    }
-    showV(k);
-});
-$("jl").innerHTML = NAMES.map(
-    (n, i) =>
-        "<div class=row><span style='color:" +
-        JC[i] +
-        "'>" +
-        n +
-        "</span><b id=j" +
-        i +
-        ">0</b></div>",
-).join("");
-function info() { }
-function drawKeys() {
-    const e = $("keys");
-    e.innerHTML = "";
-    e.style.gridTemplateColumns = "repeat(" + S.keymode + ",1fr)";
-    S.keys.forEach((k, i) => {
-        const b = document.createElement("button");
-        b.textContent = i === rebind ? "..." : k === " " ? "\u2423" : k;
-        if (i === rebind) {
-            b.className = "on";
-        }
-        b.onclick = () => {
-            rebind = i;
-            drawKeys();
-        };
-        e.appendChild(b);
+
+function saveSettings() {
+    try {
+        localStorage.setItem("m6k", JSON.stringify(settings));
+    } catch (e) { }
+}
+
+// Hit windows (calculated from OD)
+let hitWindows = [0, 0, 0, 0, 0, 0];
+
+function calculateHitWindows() {
+    const od = settings.od;
+    hitWindows = WINDOW_RANGES.map((range) => {
+        const value =
+            od <= 5
+                ? range[0] + (od / 5) * (range[1] - range[0])
+                : range[1] + ((od - 5) / 5) * (range[2] - range[1]);
+        return Math.floor(value) + 0.5;
     });
 }
-function applyKm(reset) {
-    if (reset || S.keys.length !== S.keymode) {
-        S.keys = KD[S.keymode].split("");
+calculateHitWindows();
+
+// =============================================================================
+// 3. GLOBAL STATE
+// =============================================================================
+
+let session = null;          // active play session
+let patternState = null;     // pattern generator state
+let calibration = null;      // calibration mode state
+let audioContext = null;
+let rebindIndex = -1;        // which key is being rebound (-1 = none)
+let lastUIUpdate = 0;
+let clockOffset = 0;
+let lastClockSample = 0;
+let lastClockValue = -1e9;
+let uiDirty = true;
+let shownPatternType = "";
+let pixelsPerSecond = 0;
+
+const layout = {
+    laneWidth: 0,
+    keymode: 6,
+    totalWidth: 0,
+    fieldX: 0,
+    hitY: 0,
+};
+
+const fonts = {
+    judge: "",
+    ms: "",
+};
+
+// =============================================================================
+// 4. SETTINGS UI
+// =============================================================================
+
+const fieldsetGroups = {};
+
+// UI value converters (snap is stored as divisions-per-beat, shown as something else)
+const toUI = (key, value) => (key === "snap" ? value * 4 : value);
+const fromUI = (key, value) => (key === "snap" ? value / 4 : value);
+
+function showSettingValue(key) {
+    const speedDisplay = $("v_" + key);
+    if (speedDisplay) {
+        speedDisplay.textContent = Math.round(11485 / settings.speed) + " ms";
     }
-    const sel = $("i_type");
-    const o = typesFor(S.keymode);
-    sel.innerHTML = o
-        .map((x) => "<option value='" + x[0] + "'>" + x[1] + "</option>")
-        .join("");
-    if (!o.some((x) => x[0] === S.type)) {
-        S.type = "mixed";
+
+    const numberInput = $("n_" + key);
+    if (numberInput && document.activeElement !== numberInput) {
+        numberInput.value = toUI(key, settings[key]);
     }
-    sel.value = S.type;
-    document.title = S.keymode + "K Finger Trainer";
-    drawKeys();
-    info();
-    save();
-    layout();
-    uiDirty = true;
-    if (!CAL && (!J || J.over) && !(J && J.tot)) {
-        idle();
+
+    const rangeInput = $("i_" + key);
+    if (rangeInput && rangeInput.type === "range") {
+        rangeInput.value = settings[key];
     }
 }
 
-/* ---------- audio + smoothed clock ----------
-   Song time is an estimate of the audio being heard, anchored to performance.now() and corrected
-   from getOutputTimestamp() in ~1 ms steps (never jumps, never goes backwards). Rendering and
-   judging read clock(); input handlers only convert their event.timeStamp. */
-function audio() {
-    if (!ac) {
-        ac = new (window.AudioContext || window.webkitAudioContext)();
+SETTINGS_FIELDS.forEach(([group, key, label, type, minOrOptions, max]) => {
+    let fieldset = fieldsetGroups[group];
+    if (!fieldset) {
+        fieldset = fieldsetGroups[group] = document.createElement("fieldset");
+        fieldset.innerHTML = `<legend>${group}</legend>`;
+        $("ctl").appendChild(fieldset);
+    }
+
+    const row = document.createElement("div");
+    row.className = "r";
+    row.title = HELP_TEXT[key];
+
+    const options = key === "type" ? typesFor(settings.keymode) : minOrOptions;
+
+    const numberInputHTML = (cls) =>
+        `<input id="n_${key}" type="number" class="${cls}" min="${minOrOptions}" max="${max}" step="1">`;
+
+    row.innerHTML = `
+    <label title="${HELP_TEXT[key]}">${label}</label>
+    <div class="c" title="${HELP_TEXT[key]}">
+      ${type === "sel"
+            ? `<select id="i_${key}">${options
+                .map((o) => `<option value="${o[0]}">${o[1]}</option>`)
+                .join("")}</select>`
+            : type === "num"
+                ? numberInputHTML("nf")
+                : `<input id="i_${key}" type="range" min="${minOrOptions}" max="${max}" step="1">
+               ${numberInputHTML("nb")}
+               ${key === "speed" ? '<span id="v_speed"></span>' : ""}`
+        }
+    </div>
+  `;
+
+    fieldset.appendChild(row);
+
+    const selectOrRange = $("i_" + key);
+    const numberBox = $("n_" + key);
+
+    const applyValue = (value) => {
+        settings[key] = fromUI(key, value);
+        showSettingValue(key);
+        saveSettings();
+
+        if (key === "od") calculateHitWindows();
+        if (["cw", "hitpos", "speed", "keymode"].includes(key)) updateLayout();
+
+        if (key === "keymode") {
+            applyKeymode(true);
+        } else {
+            info();
+        }
+    };
+
+    if (type === "sel") {
+        selectOrRange.value = settings[key];
+        selectOrRange.oninput = () => {
+            settings[key] = selectOrRange.value;
+            saveSettings();
+            info();
+        };
+        selectOrRange.onchange = () => selectOrRange.blur();
+    }
+
+    if (type === "rng") {
+        selectOrRange.value = settings[key];
+        selectOrRange.oninput = () => applyValue(+selectOrRange.value);
+        selectOrRange.onchange = () => selectOrRange.blur();
+    }
+
+    if (numberBox) {
+        numberBox.value = toUI(key, settings[key]);
+        numberBox.oninput = () => {
+            const n = parseFloat(numberBox.value);
+            if (!isNaN(n) && n >= minOrOptions && n <= max) {
+                applyValue(n);
+            }
+        };
+        numberBox.onchange = () => {
+            const n = parseFloat(numberBox.value);
+            applyValue(isNaN(n) ? toUI(key, DEFAULTS[key]) : Math.max(minOrOptions, Math.min(max, n)));
+            numberBox.value = toUI(key, settings[key]);
+        };
+        numberBox.onkeydown = (e) => {
+            if (e.key === "Enter") numberBox.blur();
+        };
+    }
+
+    showSettingValue(key);
+});
+
+// Judgement counter UI
+$("jl").innerHTML = JUDGE_NAMES.map(
+    (name, i) =>
+        `<div class="row"><span style="color:${JUDGE_COLORS[i]}">${name}</span><b id="j${i}">0</b></div>`
+).join("");
+
+function info() {
+    // Placeholder for future info updates
+}
+
+// =============================================================================
+// 5. KEY BINDING UI
+// =============================================================================
+
+function drawKeys() {
+    const container = $("keys");
+    container.innerHTML = "";
+    container.style.gridTemplateColumns = `repeat(${settings.keymode}, 1fr)`;
+
+    settings.keys.forEach((key, i) => {
+        const btn = document.createElement("button");
+        btn.textContent = i === rebindIndex ? "..." : key === " " ? "\u2423" : key;
+        if (i === rebindIndex) btn.className = "on";
+
+        btn.onclick = () => {
+            rebindIndex = i;
+            drawKeys();
+        };
+        container.appendChild(btn);
+    });
+}
+
+function applyKeymode(resetBindings) {
+    if (resetBindings || settings.keys.length !== settings.keymode) {
+        settings.keys = DEFAULT_KEY_BINDINGS[settings.keymode].split("");
+    }
+
+    const typeSelect = $("i_type");
+    const available = typesFor(settings.keymode);
+    typeSelect.innerHTML = available
+        .map((x) => `<option value="${x[0]}">${x[1]}</option>`)
+        .join("");
+
+    if (!available.some((x) => x[0] === settings.type)) {
+        settings.type = "mixed";
+    }
+    typeSelect.value = settings.type;
+
+    document.title = `${settings.keymode}K Finger Trainer`;
+    drawKeys();
+    info();
+    saveSettings();
+    updateLayout();
+    uiDirty = true;
+
+    // Return to idle if nothing is running
+    if (!calibration && (!session || session.over) && !(session && session.tot)) {
+        showIdleScreen();
+    }
+}
+
+// =============================================================================
+// 6. AUDIO + SMOOTHED CLOCK
+// =============================================================================
+
+/**
+ * Song time is an estimate of the audio being heard.
+ * Anchored to performance.now() and corrected from getOutputTimestamp()
+ * in ~1 ms steps (never jumps, never goes backwards).
+ * Rendering and judging read clock().
+ * Input handlers convert their event.timeStamp.
+ */
+
+function getAudioContext() {
+    if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
         seedClock();
     }
-    if (ac.state === "suspended") {
-        ac.resume();
+    if (audioContext.state === "suspended") {
+        audioContext.resume();
     }
-    return ac;
+    return audioContext;
 }
+
 function seedClock() {
-    if (!ac) {
-        return;
-    }
-    clkOff = ac.currentTime - performance.now() / 1000;
-    clkSample = performance.now();
-    lastClock = -1e9;
+    if (!audioContext) return;
+
+    clockOffset = audioContext.currentTime - performance.now() / 1000;
+    lastClockSample = performance.now();
+    lastClockValue = -1e9;
+
     try {
-        const ts = ac.getOutputTimestamp && ac.getOutputTimestamp();
+        const ts = audioContext.getOutputTimestamp && audioContext.getOutputTimestamp();
         if (ts && ts.contextTime > 0 && ts.performanceTime > 0) {
-            clkOff = ts.contextTime - ts.performanceTime / 1000;
-            clkSample = performance.now();
+            clockOffset = ts.contextTime - ts.performanceTime / 1000;
+            lastClockSample = performance.now();
         }
     } catch (e) { }
 }
+
 function alignClock() {
-    if (!ac) {
-        return;
-    }
+    if (!audioContext) return;
+
     try {
-        const ts = ac.getOutputTimestamp && ac.getOutputTimestamp();
+        const ts = audioContext.getOutputTimestamp && audioContext.getOutputTimestamp();
         if (ts && ts.contextTime > 0 && ts.performanceTime > 0) {
-            clkOff = ts.contextTime - ts.performanceTime / 1000;
-            lastClock = -1e9;
-            clkSample = performance.now();
+            clockOffset = ts.contextTime - ts.performanceTime / 1000;
+            lastClockValue = -1e9;
+            lastClockSample = performance.now();
         }
     } catch (e) { }
 }
-function sampleClock(pn) {
-    if (!ac || pn - clkSample < 250) {
-        return;
-    }
-    clkSample = pn;
+
+function sampleClock(nowPerformance) {
+    if (!audioContext || nowPerformance - lastClockSample < 250) return;
+
+    lastClockSample = nowPerformance;
+
     try {
-        const ts = ac.getOutputTimestamp && ac.getOutputTimestamp();
-        if (!ts || !(ts.contextTime > 0) || !(ts.performanceTime > 0)) {
-            return;
-        }
-        const d = ts.contextTime - ts.performanceTime / 1000 - clkOff;
-        clkOff += Math.max(-0.001, Math.min(0.001, d * 0.1));
+        const ts = audioContext.getOutputTimestamp && audioContext.getOutputTimestamp();
+        if (!ts || !(ts.contextTime > 0) || !(ts.performanceTime > 0)) return;
+
+        const delta = ts.contextTime - ts.performanceTime / 1000 - clockOffset;
+        // Smooth correction, max ±1 ms per sample
+        clockOffset += Math.max(-0.001, Math.min(0.001, delta * 0.1));
     } catch (e) { }
 }
+
 function clock() {
-    const n = performance.now() / 1000 + clkOff;
-    if (n < lastClock) {
-        return lastClock;
-    }
-    lastClock = n;
-    return n;
+    const now = performance.now() / 1000 + clockOffset;
+    if (now < lastClockValue) return lastClockValue;
+    lastClockValue = now;
+    return now;
 }
-function evTime(e) {
+
+function eventTime(e) {
     let t = e.timeStamp;
-    if (!t) {
-        return clock();
-    }
+    if (!t) return clock();
+
+    // Convert high-resolution timestamps if needed
     if (t > 1e12) {
         t -= Date.now() - performance.now();
     }
-    return t / 1000 + clkOff;
-}
-function divisionTick(t) {
-    const o = ac.createOscillator();
-    const g = ac.createGain();
-    const dur = 0.04;
-    o.type = "sine";
-    o.frequency.value = 600;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.05, t + 0.006);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(ac.destination);
-    o.start(t);
-    o.stop(t + dur + 0.02);
+    return t / 1000 + clockOffset;
 }
 
-/* ---------- pattern generator ---------- */
-function pick(n, ex = []) {
-    const p = [];
-    for (let i = 0; i < S.keymode; i++) {
-        if (!ex.includes(i)) {
-            p.push(i);
-        }
-    }
-    const o = [];
-    while (o.length < n && p.length) {
-        o.push(p.splice((rnd() * p.length) | 0, 1)[0]);
-    }
-    return o;
+function playDivisionClick(time) {
+    const osc = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const duration = 0.04;
+
+    osc.type = "sine";
+    osc.frequency.value = 600;
+
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(0.05, time + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+
+    osc.connect(gain).connect(audioContext.destination);
+    osc.start(time);
+    osc.stop(time + duration + 0.02);
 }
-const pool = (l) => {
-    const a = l.filter((t) => !/mixed/.test(t[0]) && !(MIN[t[0]] > S.keymode));
-    return a[(rnd() * a.length) | 0][0];
-};
-function genRow() {
-    const s = G;
-    const km = S.keymode;
-    const dc = (S.diff - 1) / 9;
-    const cp = 0.5 * dc;
-    const maxC = Math.min(km, 1 + Math.round(dc * 3));
-    let type = S.type;
-    if (type === "mixed") {
-        if (--s.mix <= 0) {
-            s.mix = 8 + ((rnd() * 10) | 0);
-            s.mt = pool(RICE);
-        }
-        type = s.mt;
-    } else if (type === "ln_mixed") {
-        if (--s.lm <= 0) {
-            s.lm = 8 + ((rnd() * 10) | 0);
-            s.lt = pool(LNT);
-        }
-        type = s.lt;
+
+// =============================================================================
+// 7. PATTERN GENERATOR
+// =============================================================================
+
+function pickLanes(count, exclude = []) {
+    const available = [];
+    for (let i = 0; i < settings.keymode; i++) {
+        if (!exclude.includes(i)) available.push(i);
     }
-    const pv = s.prev || [];
-    const ln = type.startsWith("ln_");
-    let r;
-    s.cur = type;
-    s.alt ^= 1;
-    const step = () => {
-        const p0 = pv.length ? pv[0] : km >> 1;
-        const c = [-2, -1, 1, 2].map((d) => p0 + d).filter((x) => x >= 0 && x < km);
-        return [c[(rnd() * c.length) | 0]];
-    };
-    const roll = (k) => {
-        if (s[k] == null || s[k] >= km) {
-            s[k] = 0;
-            s[k + "d"] = 1;
+
+    const result = [];
+    while (result.length < count && available.length) {
+        const idx = (random() * available.length) | 0;
+        result.push(available.splice(idx, 1)[0]);
+    }
+    return result;
+}
+
+function pickRandomType(list) {
+    const filtered = list.filter(
+        (t) => !/mixed/.test(t[0]) && !(MIN_KEYMODE[t[0]] > settings.keymode)
+    );
+    return filtered[(random() * filtered.length) | 0][0];
+}
+
+function generateRow() {
+    const state = patternState;
+    const keymode = settings.keymode;
+    const density = (settings.diff - 1) / 9;           // 0 → 1
+    const chordProbability = 0.5 * density;
+    const maxChordSize = Math.min(keymode, 1 + Math.round(density * 3));
+
+    let type = settings.type;
+
+    // Mixed modes switch sub-patterns periodically
+    if (type === "mixed") {
+        if (--state.mixCountdown <= 0) {
+            state.mixCountdown = 8 + ((random() * 10) | 0);
+            state.mixedType = pickRandomType(RICE_TYPES);
         }
-        const o = [s[k]];
-        let n = s[k] + s[k + "d"];
-        if (n < 0 || n >= km) {
-            s[k + "d"] *= -1;
-            n = s[k] + s[k + "d"];
+        type = state.mixedType;
+    } else if (type === "ln_mixed") {
+        if (--state.lnMixCountdown <= 0) {
+            state.lnMixCountdown = 8 + ((random() * 10) | 0);
+            state.lnMixedType = pickRandomType(LN_TYPES);
         }
-        s[k] = Math.max(0, Math.min(km - 1, n));
-        return o;
+        type = state.lnMixedType;
+    }
+
+    const prev = state.prev || [];
+    const isLongNote = type.startsWith("ln_");
+    let lanes;
+
+    state.currentType = type;
+    state.alternate ^= 1;
+
+    // Helper: single step away from previous note
+    const stepFromPrev = () => {
+        const origin = prev.length ? prev[0] : keymode >> 1;
+        const candidates = [-2, -1, 1, 2]
+            .map((d) => origin + d)
+            .filter((x) => x >= 0 && x < keymode);
+        return [candidates[(random() * candidates.length) | 0]];
     };
+
+    // Helper: continuous roll / stair
+    const roll = (key) => {
+        if (state[key] == null || state[key] >= keymode) {
+            state[key] = 0;
+            state[key + "Dir"] = 1;
+        }
+        const result = [state[key]];
+        let next = state[key] + state[key + "Dir"];
+        if (next < 0 || next >= keymode) {
+            state[key + "Dir"] *= -1;
+            next = state[key] + state[key + "Dir"];
+        }
+        state[key] = Math.max(0, Math.min(keymode - 1, next));
+        return result;
+    };
+
     switch (type) {
         case "stream":
         case "ln_stream":
-            r = step();
+            lanes = stepFromPrev();
             break;
+
         case "jumpstream":
-            r = s.alt && rnd() < 0.4 + 0.6 * dc ? pick(2, pv) : pick(1, pv);
+            lanes =
+                state.alternate && random() < 0.4 + 0.6 * density
+                    ? pickLanes(2, prev)
+                    : pickLanes(1, prev);
             break;
+
         case "handstream":
-            r =
-                s.alt && rnd() < 0.4 + 0.6 * dc
-                    ? pick(Math.min(3, km >> 1), pv)
-                    : pick(1, pv);
+            lanes =
+                state.alternate && random() < 0.4 + 0.6 * density
+                    ? pickLanes(Math.min(3, keymode >> 1), prev)
+                    : pickLanes(1, prev);
             break;
+
         case "jacks":
-            r =
-                pv.length && rnd() < 0.75
-                    ? pv.slice()
-                    : pick(pv.length || 1 + (rnd() < cp ? 1 : 0));
+            lanes =
+                prev.length && random() < 0.75
+                    ? prev.slice()
+                    : pickLanes(prev.length || 1 + (random() < chordProbability ? 1 : 0));
             break;
+
         case "chordjack": {
-            const z = Math.min(km, 2 + (rnd() < 0.2 + 0.5 * dc ? 1 : 0));
-            r = pv.filter(() => rnd() < 0.6).slice(0, z);
-            while (r.length < z) {
-                r.push(...pick(1, r));
+            const size = Math.min(keymode, 2 + (random() < 0.2 + 0.5 * density ? 1 : 0));
+            lanes = prev.filter(() => random() < 0.6).slice(0, size);
+            while (lanes.length < size) {
+                lanes.push(...pickLanes(1, lanes));
             }
             break;
         }
+
         case "trill": {
-            if (s.tc-- <= 0 || s.a == null || s.a >= km || s.b >= km) {
-                s.tc = 8 + ((rnd() * 8) | 0);
-                [s.a, s.b] = pick(2);
+            if (state.trillCountdown-- <= 0 || state.trillA == null || state.trillA >= keymode || state.trillB >= keymode) {
+                state.trillCountdown = 8 + ((random() * 8) | 0);
+                [state.trillA, state.trillB] = pickLanes(2);
             }
-            r = [s.alt ? s.a : s.b];
+            lanes = [state.alternate ? state.trillA : state.trillB];
             break;
         }
+
         case "roll":
-            r = roll("p1");
+            lanes = roll("rollPos");
             break;
+
         case "ln_roll":
-            r = roll("p2");
+            lanes = roll("lnRollPos");
             break;
+
         case "bracket": {
-            const h = km >> 1;
-            const b = (s.alt ? km - h : 0) + ((rnd() * (h - 1)) | 0);
-            r = [b, b + 1];
+            const half = keymode >> 1;
+            const base = (state.alternate ? keymode - half : 0) + ((random() * (half - 1)) | 0);
+            lanes = [base, base + 1];
             break;
         }
+
         case "anchor": {
-            if (s.an == null || s.an >= km || rnd() < 0.02) {
-                s.an = (rnd() * km) | 0;
+            if (state.anchorLane == null || state.anchorLane >= keymode || random() < 0.02) {
+                state.anchorLane = (random() * keymode) | 0;
             }
-            r = s.alt ? [s.an] : pick(1, [s.an]);
+            lanes = state.alternate ? [state.anchorLane] : pickLanes(1, [state.anchorLane]);
             break;
         }
+
         case "ln_hold": {
-            if (!s.lh || s.lh.some((x) => x >= km) || rnd() < 0.18) {
-                s.lh = pick(1 + (rnd() < 0.25 + 0.45 * dc ? 1 : 0));
+            if (!state.holdLanes || state.holdLanes.some((x) => x >= keymode) || random() < 0.18) {
+                state.holdLanes = pickLanes(1 + (random() < 0.25 + 0.45 * density ? 1 : 0));
             }
-            r = s.lh.slice();
+            lanes = state.holdLanes.slice();
             break;
         }
+
         default: {
-            let z = 1;
-            while (z < maxC && rnd() < cp) {
-                z++;
-            }
-            r = pick(z, pv.length === 1 ? pv : []);
+            // random / mixed fallback
+            let size = 1;
+            while (size < maxChordSize && random() < chordProbability) size++;
+            lanes = pickLanes(size, prev.length === 1 ? prev : []);
         }
     }
+
+    // Extra chord chance on non-special patterns
     if (
-        !ln &&
-        ![
-            "jumpstream",
-            "handstream",
-            "chordjack",
-            "jacks",
-            "random",
-            "bracket",
-        ].includes(type) &&
-        rnd() < cp &&
-        r.length < maxC
+        !isLongNote &&
+        !["jumpstream", "handstream", "chordjack", "jacks", "random", "bracket"].includes(type) &&
+        random() < chordProbability &&
+        lanes.length < maxChordSize
     ) {
-        r.push(...pick(1, r));
+        lanes.push(...pickLanes(1, lanes));
     }
-    r = r.filter((x) => x >= 0 && x < km);
-    if (!r.length) {
-        r = pick(1);
-    }
-    s.prev = r;
-    return { r, ln, type };
+
+    // Sanitize
+    lanes = lanes.filter((x) => x >= 0 && x < keymode);
+    if (!lanes.length) lanes = pickLanes(1);
+
+    state.prev = lanes;
+    return { lanes, isLongNote, type };
 }
 
-/* ---------- judgement ---------- */
-function reg(i, ms) {
-    J.c[i]++;
-    J.sum += WT[i];
-    J.tot++;
-    if (i < 5) {
-        J.combo++;
-        J.max = Math.max(J.max, J.combo);
+// =============================================================================
+// 8. JUDGEMENT
+// =============================================================================
+
+function registerJudgement(index, ms) {
+    session.counts[index]++;
+    session.scoreSum += JUDGE_WEIGHTS[index];
+    session.totalNotes++;
+
+    if (index < 5) {
+        session.combo++;
+        session.maxCombo = Math.max(session.maxCombo, session.combo);
     } else {
-        J.combo = 0;
+        session.combo = 0;
     }
+
     if (ms != null) {
-        J.en++;
-        J.es += ms;
-        J.eq += ms * ms;
-        if (ms < 0) {
-            J.ee++;
-        }
+        session.errorCount++;
+        session.errorSum += ms;
+        session.errorSumSq += ms * ms;
+        if (ms < 0) session.earlyCount++;
     }
-    J.last = { t: NAMES[i], ms, c: JC[i], at: performance.now() };
+
+    session.lastJudgement = {
+        text: JUDGE_NAMES[index],
+        ms,
+        color: JUDGE_COLORS[index],
+        at: performance.now(),
+    };
 }
-function press(i, when) {
+
+function handlePress(lane, when) {
     const now = when != null ? when : clock();
-    if (CAL) {
-        calTap(now);
+
+    if (calibration) {
+        calibrationTap(now);
         return;
     }
-    if (!J || J.over) {
-        return;
-    }
-    const t = now - S.offset / 1000;
-    const W = WINS;
-    let b = null;
-    for (let k = J.head; k < J.notes.length; k++) {
-        const n = J.notes[k];
-        if (n.l !== i || n.d || n.hh) {
-            continue;
+    if (!session || session.over) return;
+
+    const hitTime = now - settings.offset / 1000;
+    const windows = hitWindows;
+
+    // Find best matching note
+    let best = null;
+    for (let i = session.head; i < session.notes.length; i++) {
+        const note = session.notes[i];
+        if (note.lane !== lane || note.done || note.holding) continue;
+
+        if (
+            note.time - hitTime < windows[5] / 1000 &&
+            hitTime - note.time <= windows[4] / 1000 &&
+            (!best || note.time < best.time)
+        ) {
+            best = note;
         }
-        if (n.t - t < W[5] / 1000 && t - n.t <= W[4] / 1000 && (!b || n.t < b.t)) {
-            b = n;
-        }
     }
-    if (!b) {
+
+    if (!best) return;
+
+    const ms = (hitTime - best.time) * 1000;
+
+    // Too early → miss
+    if (ms < -windows[4]) {
+        registerJudgement(5, null);
+        if (best.endTime) registerJudgement(5, null); // LN head miss also misses tail
+        best.done = 2;
+        session.liveNotes--;
         return;
     }
-    const ms = (t - b.t) * 1000;
-    if (ms < -W[4]) {
-        reg(5, null);
-        if (b.t2) {
-            reg(5, null);
-        }
-        b.d = 2;
-        J.live--;
-        return;
-    }
-    let k = 0;
-    while (k < 5 && Math.abs(ms) > W[k]) {
-        k++;
-    }
-    reg(k, ms);
-    if (b.t2) {
-        b.hh = 1;
-        b.hold = 1;
+
+    // Determine judgement tier
+    let tier = 0;
+    while (tier < 5 && Math.abs(ms) > windows[tier]) tier++;
+
+    registerJudgement(tier, ms);
+
+    if (best.endTime) {
+        // Start holding the LN
+        best.holding = 1;
+        best.holdActive = 1;
     } else {
-        b.d = 1;
-        J.live--;
+        best.done = 1;
+        session.liveNotes--;
     }
 }
-function release(i, when) {
-    if (!J || J.over) {
-        return;
-    }
-    const t = (when != null ? when : clock()) - S.offset / 1000;
-    const W = WINS;
-    for (let k = J.head; k < J.notes.length; k++) {
-        const n = J.notes[k];
-        if (n.l !== i || !n.hold) {
-            continue;
-        }
-        n.hold = 0;
-        n.d = 1;
-        J.live--;
-        const ms = (t - n.t2) * 1000;
-        if (ms < -W[4] * 1.5) {
-            reg(5, null);
+
+function handleRelease(lane, when) {
+    if (!session || session.over) return;
+
+    const hitTime = (when != null ? when : clock()) - settings.offset / 1000;
+    const windows = hitWindows;
+
+    for (let i = session.head; i < session.notes.length; i++) {
+        const note = session.notes[i];
+        if (note.lane !== lane || !note.holdActive) continue;
+
+        note.holdActive = 0;
+        note.done = 1;
+        session.liveNotes--;
+
+        const ms = (hitTime - note.endTime) * 1000;
+
+        // LN release windows are 1.5× normal
+        if (ms < -windows[4] * 1.5) {
+            registerJudgement(5, null);
         } else {
-            let j = 0;
-            while (j < 5 && Math.abs(ms) > W[j] * 1.5) {
-                j++;
-            }
-            reg(j, ms);
+            let tier = 0;
+            while (tier < 5 && Math.abs(ms) > windows[tier] * 1.5) tier++;
+            registerJudgement(tier, ms);
         }
     }
 }
 
-/* ---------- session ---------- */
-function card(title, html) {
-    $("card").innerHTML =
-        "<div class=ct>" + title + "</div><div class=cb>" + html + "</div>";
+// =============================================================================
+// 9. SESSION CONTROL
+// =============================================================================
+
+function showCard(title, html) {
+    $("card").innerHTML = `<div class="ct">${title}</div><div class="cb">${html}</div>`;
     $("ov").classList.remove("h");
-    const b = $("go");
-    if (b) {
-        b.onclick = start;
-    }
+    const btn = $("go");
+    if (btn) btn.onclick = startSession;
 }
-function idle() {
-    card(
-        S.keymode + "K Finger Trainer",
-        "<p>Pick a tempo and pattern, then press Start or Enter.</p><button class='btn go' id=go>Start</button>",
+
+function showIdleScreen() {
+    showCard(
+        `${settings.keymode}K Finger Trainer`,
+        `<p>Pick a tempo and pattern, then press Start or Enter.</p>
+     <button class="btn go" id="go">Start</button>`
     );
 }
-function start() {
-    if (CAL) {
-        calEnd();
-    }
-    audio();
+
+function startSession() {
+    if (calibration) endCalibration();
+
+    getAudioContext();
     alignClock();
-    const beat = 60 / S.bpm;
-    const t0 = clock() + 0.4;
-    G = { mix: 0, lm: 0, tc: 0, alt: 0, prev: null, cur: S.type };
-    J = {
-        t0,
+
+    const beat = 60 / settings.bpm;
+    const startTime = clock() + 0.4;
+
+    patternState = {
+        mixCountdown: 0,
+        lnMixCountdown: 0,
+        trillCountdown: 0,
+        alternate: 0,
+        prev: null,
+        currentType: settings.type,
+    };
+
+    session = {
+        startTime,
         beat,
-        step: beat / S.snap,
-        ns: t0 + 4 * beat,
-        gi: 0,
-        mi: 0,
+        step: beat / settings.snap,
+        noteStart: startTime + 4 * beat,   // 4 beat intro
+        genIndex: 0,
+        metronomeIndex: 0,
         notes: [],
         head: 0,
-        live: 0,
-        lnEnd: new Array(S.keymode).fill(-1),
-        c: [0, 0, 0, 0, 0, 0],
-        sum: 0,
-        tot: 0,
+        liveNotes: 0,
+        lnEnd: new Array(settings.keymode).fill(-1),
+        counts: [0, 0, 0, 0, 0, 0],
+        scoreSum: 0,
+        totalNotes: 0,
         combo: 0,
-        max: 0,
-        en: 0,
-        es: 0,
-        eq: 0,
-        ee: 0,
+        maxCombo: 0,
+        errorCount: 0,
+        errorSum: 0,
+        errorSumSq: 0,
+        earlyCount: 0,
         over: false,
-        gen: true,
-        last: null,
+        generating: true,
+        lastJudgement: null,
     };
+
     $("ov").classList.add("h");
-    J.timer = setInterval(() => {
-        const nowS = clock();
-        const lat = ac.currentTime - nowS;
-        while (J.t0 + J.mi * J.step < nowS + 0.15) {
-            const target = J.t0 + J.mi * J.step;
-            divisionTick(Math.max(ac.currentTime, target + lat));
-            J.mi++;
+
+    // Metronome / division clicks
+    session.timer = setInterval(() => {
+        const now = clock();
+        const latency = audioContext.currentTime - now;
+
+        while (session.startTime + session.metronomeIndex * session.step < now + 0.15) {
+            const target = session.startTime + session.metronomeIndex * session.step;
+            playDivisionClick(Math.max(audioContext.currentTime, target + latency));
+            session.metronomeIndex++;
         }
     }, 25);
+
     uiDirty = true;
-    updateLive();
-}
-function stop() {
-    if (!J || J.over) {
-        return;
-    }
-    J.over = true;
-    clearInterval(J.timer);
-    uiDirty = true;
-    updateLive();
-    const n = J.tot;
-    const m = J.en ? J.es / J.en : 0;
-    const ur = J.en ? Math.sqrt(Math.max(0, J.eq / J.en - m * m)) * 10 : 0;
-    if (!n) {
-        idle();
-        return;
-    }
-    card(
-        "Results",
-        "<div class=st><span>Accuracy</span><b>" +
-        ((J.sum / n) * 100).toFixed(2) +
-        "%</b><span>Max combo</span><b>" +
-        J.max +
-        "</b>" +
-        NAMES.map((x, i) => "<span>" + x + "</span><b>" + J.c[i] + "</b>").join(
-            "",
-        ) +
-        "<span>Mean error</span><b>" +
-        m.toFixed(1) +
-        " ms</b><span>Early / late</span><b>" +
-        J.ee +
-        " / " +
-        (J.en - J.ee) +
-        "</b><span>Unstable rate</span><b>" +
-        ur.toFixed(0) +
-        "</b></div><button class='btn go' id=go>Play again</button>",
-    );
-}
-const TX = {};
-function txt(id, v) {
-    if (TX[id] !== v) {
-        TX[id] = v;
-        $(id).textContent = v;
-    }
-}
-function updateLive() {
-    const j = J;
-    const n = j ? j.tot : 0;
-    txt("cb", j && !j.over && j.combo ? String(j.combo) : "-");
-    txt("acc", (n ? (j.sum / n) * 100 : 100).toFixed(2) + "%");
-    txt("nn", String(n));
-    NAMES.forEach((_, i) => txt("j" + i, String(j ? j.c[i] : 0)));
-    txt("mx", String(j ? j.max : 0));
-    if (j && j.en) {
-        const m = j.es / j.en;
-        txt("mn", m.toFixed(1) + " ms");
-        txt("el", j.ee + " / " + (j.en - j.ee));
-        txt("ur", (Math.sqrt(Math.max(0, j.eq / j.en - m * m)) * 10).toFixed(0));
-    } else {
-        txt("mn", "-");
-        txt("el", "-");
-        txt("ur", "-");
-    }
-    const jt = $("jt");
-    if (j && !j.over && j.last && performance.now() - j.last.at < 500) {
-        const s =
-            j.last.t +
-            (j.last.ms != null
-                ? " " + (j.last.ms > 0 ? "+" : "") + j.last.ms.toFixed(0) + "ms"
-                : "");
-        txt("jt", s);
-        if (TX.jtc !== j.last.c) {
-            TX.jtc = j.last.c;
-            jt.style.color = j.last.c;
-        }
-    } else {
-        txt("jt", "");
-    }
-    txt("pt", j && !j.over ? G.cur : "-");
+    updateLiveStats();
 }
 
-/* ---------- calibration ---------- */
-function calStart() {
-    if (J && !J.over) {
-        stop();
+function stopSession() {
+    if (!session || session.over) return;
+
+    session.over = true;
+    clearInterval(session.timer);
+    uiDirty = true;
+    updateLiveStats();
+
+    const total = session.totalNotes;
+    const meanError = session.errorCount ? session.errorSum / session.errorCount : 0;
+    const unstableRate = session.errorCount
+        ? Math.sqrt(Math.max(0, session.errorSumSq / session.errorCount - meanError * meanError)) * 10
+        : 0;
+
+    if (!total) {
+        showIdleScreen();
+        return;
     }
-    audio();
-    alignClock();
-    CAL = { t0: clock() + 0.5, beat: 0.6, mb: 0, taps: [], n: 16 };
-    CAL.timer = setInterval(() => {
-        if (!CAL) {
-            return;
+
+    showCard(
+        "Results",
+        `<div class="st">
+      <span>Accuracy</span><b>${((session.scoreSum / total) * 100).toFixed(2)}%</b>
+      <span>Max combo</span><b>${session.maxCombo}</b>
+      ${JUDGE_NAMES.map((name, i) => `<span>${name}</span><b>${session.counts[i]}</b>`).join("")}
+      <span>Mean error</span><b>${meanError.toFixed(1)} ms</b>
+      <span>Early / late</span><b>${session.earlyCount} / ${session.errorCount - session.earlyCount}</b>
+      <span>Unstable rate</span><b>${unstableRate.toFixed(0)}</b>
+    </div>
+    <button class="btn go" id="go">Play again</button>`
+    );
+}
+
+// Live HUD updates (throttled)
+const textCache = {};
+function setText(id, value) {
+    if (textCache[id] !== value) {
+        textCache[id] = value;
+        $(id).textContent = value;
+    }
+}
+
+function updateLiveStats() {
+    const s = session;
+    const total = s ? s.totalNotes : 0;
+
+    setText("cb", s && !s.over && s.combo ? String(s.combo) : "-");
+    setText("acc", (total ? (s.scoreSum / total) * 100 : 100).toFixed(2) + "%");
+    setText("nn", String(total));
+
+    JUDGE_NAMES.forEach((_, i) => setText("j" + i, String(s ? s.counts[i] : 0)));
+    setText("mx", String(s ? s.maxCombo : 0));
+
+    if (s && s.errorCount) {
+        const mean = s.errorSum / s.errorCount;
+        setText("mn", mean.toFixed(1) + " ms");
+        setText("el", s.earlyCount + " / " + (s.errorCount - s.earlyCount));
+        setText(
+            "ur",
+            (Math.sqrt(Math.max(0, s.errorSumSq / s.errorCount - mean * mean)) * 10).toFixed(0)
+        );
+    } else {
+        setText("mn", "-");
+        setText("el", "-");
+        setText("ur", "-");
+    }
+
+    // Floating judgement text
+    const jt = $("jt");
+    if (s && !s.over && s.lastJudgement && performance.now() - s.lastJudgement.at < 500) {
+        const text =
+            s.lastJudgement.text +
+            (s.lastJudgement.ms != null
+                ? " " + (s.lastJudgement.ms > 0 ? "+" : "") + s.lastJudgement.ms.toFixed(0) + "ms"
+                : "");
+        setText("jt", text);
+        if (textCache.jtc !== s.lastJudgement.color) {
+            textCache.jtc = s.lastJudgement.color;
+            jt.style.color = s.lastJudgement.color;
         }
-        const nowS = clock();
-        const lat = ac.currentTime - nowS;
-        while (CAL.mb < CAL.n + 2 && CAL.t0 + CAL.mb * CAL.beat < nowS + 0.15) {
-            const target = CAL.t0 + CAL.mb * CAL.beat;
-            divisionTick(Math.max(ac.currentTime, target + lat));
-            CAL.mb++;
+    } else {
+        setText("jt", "");
+    }
+
+    setText("pt", s && !s.over ? patternState.currentType : "-");
+}
+
+// =============================================================================
+// 10. CALIBRATION
+// =============================================================================
+
+function startCalibration() {
+    if (session && !session.over) stopSession();
+
+    getAudioContext();
+    alignClock();
+
+    calibration = {
+        startTime: clock() + 0.5,
+        beat: 0.6,
+        metronomeIndex: 0,
+        taps: [],
+        targetCount: 16,
+    };
+
+    calibration.timer = setInterval(() => {
+        if (!calibration) return;
+
+        const now = clock();
+        const latency = audioContext.currentTime - now;
+
+        while (
+            calibration.metronomeIndex < calibration.targetCount + 2 &&
+            calibration.startTime + calibration.metronomeIndex * calibration.beat < now + 0.15
+        ) {
+            const target = calibration.startTime + calibration.metronomeIndex * calibration.beat;
+            playDivisionClick(Math.max(audioContext.currentTime, target + latency));
+            calibration.metronomeIndex++;
         }
     }, 25);
-    card(
+
+    showCard(
         "Calibrating",
-        "<p>Tap any lane key, Space or click along with the clicks. <b id=cn>0</b> / 16</p><button class=btn id=cx>Cancel</button>",
+        `<p>Tap any lane key, Space or click along with the clicks.
+     <b id="cn">0</b> / 16</p>
+     <button class="btn" id="cx">Cancel</button>`
     );
-    $("cx").onclick = calEnd;
+    $("cx").onclick = endCalibration;
 }
-function calEnd() {
-    if (!CAL) {
-        return;
-    }
-    clearInterval(CAL.timer);
-    CAL = null;
-    idle();
+
+function endCalibration() {
+    if (!calibration) return;
+    clearInterval(calibration.timer);
+    calibration = null;
+    showIdleScreen();
 }
-function calTap(now) {
-    const k = Math.round((now - CAL.t0) / CAL.beat);
-    if (k < 0) {
-        return;
-    }
-    CAL.taps.push((now - (CAL.t0 + k * CAL.beat)) * 1000);
-    $("cn").textContent = CAL.taps.length;
-    if (CAL.taps.length >= CAL.n) {
-        const t = CAL.taps.slice(4).sort((a, b) => a - b);
-        S.offset = Math.round(t[t.length >> 1]);
-        save();
-        $("n_offset").value = S.offset;
-        calEnd();
-        card(
+
+function calibrationTap(now) {
+    const beatIndex = Math.round((now - calibration.startTime) / calibration.beat);
+    if (beatIndex < 0) return;
+
+    const errorMs = (now - (calibration.startTime + beatIndex * calibration.beat)) * 1000;
+    calibration.taps.push(errorMs);
+    $("cn").textContent = calibration.taps.length;
+
+    if (calibration.taps.length >= calibration.targetCount) {
+        // Use median of the last taps (drop first few)
+        const sorted = calibration.taps.slice(4).sort((a, b) => a - b);
+        settings.offset = Math.round(sorted[sorted.length >> 1]);
+        saveSettings();
+        $("n_offset").value = settings.offset;
+
+        endCalibration();
+        showCard(
             "Calibrated",
-            "<p>Input offset set to " +
-            S.offset +
-            " ms. Positive means you tap after the click. Run again or fine-tune it in Audio.</p><button class='btn go' id=go>Start</button>",
+            `<p>Input offset set to ${settings.offset} ms.
+       Positive means you tap after the click.
+       Run again or fine-tune it in Audio.</p>
+       <button class="btn go" id="go">Start</button>`
         );
     }
 }
 
-/* ---------- input ---------- */
+// =============================================================================
+// 11. INPUT HANDLING
+// =============================================================================
+
 $("go2").onclick = () => {
-    J && !J.over ? stop() : start();
+    session && !session.over ? stopSession() : startSession();
 };
-$("cal").onclick = calStart;
+$("cal").onclick = startCalibration;
 
 addEventListener("keydown", (e) => {
+    // Allow typing in number inputs
     if (e.target.tagName === "INPUT" && e.target.type === "number") {
-        if (e.key !== "Escape") {
-            return;
-        }
+        if (e.key !== "Escape") return;
     }
-    if (rebind >= 0) {
+
+    // Key rebinding mode
+    if (rebindIndex >= 0) {
         e.preventDefault();
-        const k = e.key.toLowerCase();
-        if (e.key !== "Escape" && k.length === 1 && !S.keys.includes(k)) {
-            S.keys[rebind] = k;
+        const key = e.key.toLowerCase();
+        if (e.key !== "Escape" && key.length === 1 && !settings.keys.includes(key)) {
+            settings.keys[rebindIndex] = key;
         }
-        rebind = -1;
-        save();
+        rebindIndex = -1;
+        saveSettings();
         drawKeys();
         return;
     }
+
     if (e.key === "Escape") {
-        CAL ? calEnd() : stop();
+        calibration ? endCalibration() : stopSession();
         return;
     }
-    if (CAL && (e.key === " " || e.key === "Enter")) {
+
+    if (calibration && (e.key === " " || e.key === "Enter")) {
         e.preventDefault();
-        calTap(evTime(e));
+        calibrationTap(eventTime(e));
         return;
     }
-    const i = S.keys.indexOf(e.key.toLowerCase());
-    if (i >= 0) {
+
+    const lane = settings.keys.indexOf(e.key.toLowerCase());
+    if (lane >= 0) {
         e.preventDefault();
-        if (!e.repeat) {
-            press(i, evTime(e));
-        }
+        if (!e.repeat) handlePress(lane, eventTime(e));
         return;
     }
-    if (e.key === "Enter" && (!J || J.over) && e.target.tagName !== "BUTTON") {
+
+    if (e.key === "Enter" && (!session || session.over) && e.target.tagName !== "BUTTON") {
         e.preventDefault();
-        start();
+        startSession();
     }
 });
+
 addEventListener("keyup", (e) => {
-    const i = S.keys.indexOf(e.key.toLowerCase());
-    if (i >= 0) {
+    const lane = settings.keys.indexOf(e.key.toLowerCase());
+    if (lane >= 0) {
         e.preventDefault();
-        release(i, evTime(e));
+        handleRelease(lane, eventTime(e));
     }
 });
-const ptr = new Map();
-const cv = $("cv");
-const g = cv.getContext("2d");
-cv.addEventListener("pointerdown", (e) => {
-    if (CAL) {
+
+// Pointer / touch support
+const activePointers = new Map();
+const canvas = $("cv");
+const ctx = canvas.getContext("2d");
+
+canvas.addEventListener("pointerdown", (e) => {
+    if (calibration) {
         e.preventDefault();
-        audio();
-        calTap(evTime(e));
+        getAudioContext();
+        calibrationTap(eventTime(e));
         return;
     }
-    if (!L.lw) {
-        return;
-    }
-    const i = Math.floor((e.offsetX - L.fx) / L.lw);
-    if (i >= 0 && i < S.keymode) {
+    if (!layout.laneWidth) return;
+
+    const lane = Math.floor((e.offsetX - layout.fieldX) / layout.laneWidth);
+    if (lane >= 0 && lane < settings.keymode) {
         e.preventDefault();
-        ptr.set(e.pointerId, i);
-        cv.setPointerCapture && cv.setPointerCapture(e.pointerId);
-        press(i, evTime(e));
+        activePointers.set(e.pointerId, lane);
+        if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+        handlePress(lane, eventTime(e));
     }
 });
-const pu = (e) => {
-    const i = ptr.get(e.pointerId);
-    if (i != null) {
-        ptr.delete(e.pointerId);
-        release(i, evTime(e));
+
+const onPointerUp = (e) => {
+    const lane = activePointers.get(e.pointerId);
+    if (lane != null) {
+        activePointers.delete(e.pointerId);
+        handleRelease(lane, eventTime(e));
     }
 };
-cv.addEventListener("pointerup", pu);
-cv.addEventListener("pointercancel", pu);
+canvas.addEventListener("pointerup", onPointerUp);
+canvas.addEventListener("pointercancel", onPointerUp);
 
-/* ---------- rendering (osu!mania style) ---------- */
-let W = 0;
-let H = 0;
-let dpr = 1;
+// =============================================================================
+// 12. RENDERING
+// =============================================================================
+
+let canvasWidth = 0;
+let canvasHeight = 0;
+let devicePixelRatio = 1;
+
 function resize() {
-    dpr = devicePixelRatio || 1;
-    const b = cv.parentNode.getBoundingClientRect();
-    W = b.width;
-    H = b.height;
-    cv.width = Math.round(W * dpr);
-    cv.height = Math.round(H * dpr);
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    layout();
+    devicePixelRatio = window.devicePixelRatio || 1;
+    const bounds = canvas.parentNode.getBoundingClientRect();
+    canvasWidth = bounds.width;
+    canvasHeight = bounds.height;
+
+    canvas.width = Math.round(canvasWidth * devicePixelRatio);
+    canvas.height = Math.round(canvasHeight * devicePixelRatio);
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+
+    updateLayout();
 }
-/* One layout object and one gradient/font cache, rebuilt only on resize or setting change. */
-function layout() {
-    if (!W || !H) {
-        return;
-    }
-    const km = S.keymode;
-    const lw = Math.min((S.cw * H) / 480, (W - 8) / km);
-    const sc = H / 480;
-    L.km = km;
-    L.lw = lw;
-    L.tot = lw * km;
-    L.fx = (W - lw * km) / 2;
-    L.hy = (H * S.hitpos) / 480;
-    /* lazer: 11485/speed ms covers 643.2 units in 768 space = 402 units in our 480 space */
-    PPS = (H * S.speed * (402 / 480)) / 11.485;
-    FONT.judge = "700 " + Math.round(20 * sc) + "px system-ui,sans-serif";
-    FONT.ms = Math.max(11, Math.round(12 * sc)) + "px system-ui,sans-serif";
+
+function updateLayout() {
+    if (!canvasWidth || !canvasHeight) return;
+
+    const keymode = settings.keymode;
+    const laneWidth = Math.min((settings.cw * canvasHeight) / 480, (canvasWidth - 8) / keymode);
+    const scale = canvasHeight / 480;
+
+    layout.keymode = keymode;
+    layout.laneWidth = laneWidth;
+    layout.totalWidth = laneWidth * keymode;
+    layout.fieldX = (canvasWidth - laneWidth * keymode) / 2;
+    layout.hitY = (canvasHeight * settings.hitpos) / 480;
+
+    // Scroll speed conversion (matches osu!lazer approx)
+    // 11485 / speed ms covers 643.2 units in 768 space → 402 units in our 480 space
+    pixelsPerSecond = (canvasHeight * settings.speed * (402 / 480)) / 11.485;
+
+    fonts.judge = `700 ${Math.round(20 * scale)}px system-ui,sans-serif`;
+    fonts.ms = `${Math.max(11, Math.round(12 * scale))}px system-ui,sans-serif`;
+
     uiDirty = true;
 }
-new ResizeObserver(resize).observe(cv.parentNode);
+
+new ResizeObserver(resize).observe(canvas.parentNode);
 resize();
-function LC(i, km) {
-    const m = Math.min(i, km - 1 - i);
-    return km % 2 && i === km >> 1 ? "#ffd34a" : m % 2 ? "#4aa8ff" : "#e8ecf8";
+
+// Lane colors (center gold on odd keymodes, alternating otherwise)
+function laneColor(index, keymode) {
+    const distFromEdge = Math.min(index, keymode - 1 - index);
+    if (keymode % 2 && index === keymode >> 1) return "#ffd34a"; // center
+    return distFromEdge % 2 ? "#4aa8ff" : "#e8ecf8";
 }
-function ANG(i, km) {
-    return [Math.PI, Math.PI / 2, -Math.PI / 2, 0][i % 4];
+
+function arrowAngle(index, keymode) {
+    return [Math.PI, Math.PI / 2, -Math.PI / 2, 0][index % 4];
 }
-/* yb = bottom edge. mode 0 note, 1 static receptor */
-function shape(x, yb, i, lw, mode, al) {
-    const c = LC(i, S.keymode);
-    const sc = H / 480;
-    g.save();
-    g.globalAlpha = al;
-    g.lineWidth = Math.max(1, 2 * sc);
-    g.beginPath();
-    if (S.skin === "circle") {
-        const r = lw * 0.46;
-        const cy = yb - r;
-        g.arc(x, cy, r, 0, Math.PI * 2);
+
+/**
+ * Draw a note or receptor.
+ * mode 0 = note, mode 1 = static receptor
+ */
+function drawShape(x, bottomY, lane, laneWidth, mode, alpha) {
+    const color = laneColor(lane, settings.keymode);
+    const scale = canvasHeight / 480;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = Math.max(1, 2 * scale);
+    ctx.beginPath();
+
+    if (settings.skin === "circle") {
+        const radius = laneWidth * 0.46;
+        const cy = bottomY - radius;
+        ctx.arc(x, cy, radius, 0, Math.PI * 2);
+
         if (mode === 1) {
-            g.strokeStyle = "#fff";
-            g.lineWidth = Math.max(1, lw * 0.025);
-            g.stroke();
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = Math.max(1, laneWidth * 0.025);
+            ctx.stroke();
         } else {
-            g.fillStyle = "#aeb2b5";
-            g.fill();
-            g.strokeStyle = "#f5f6f7";
-            g.lineWidth = Math.max(1, lw * 0.025);
-            g.stroke();
+            ctx.fillStyle = "#aeb2b5";
+            ctx.fill();
+            ctx.strokeStyle = "#f5f6f7";
+            ctx.lineWidth = Math.max(1, laneWidth * 0.025);
+            ctx.stroke();
         }
-    } else if (S.skin === "bar") {
+    } else if (settings.skin === "bar") {
         if (mode === 1) {
-            g.fillStyle = "#e8f8ff";
-            g.fillRect(
-                x - lw / 2,
-                yb - Math.max(2 * sc, lw * 0.05),
-                lw,
-                Math.max(2 * sc, lw * 0.05),
+            // Receptor line
+            ctx.fillStyle = "#e8f8ff";
+            ctx.fillRect(
+                x - laneWidth / 2,
+                bottomY - Math.max(2 * scale, laneWidth * 0.05),
+                laneWidth,
+                Math.max(2 * scale, laneWidth * 0.05)
             );
         } else {
-            const h = Math.max(8 * sc, lw * 0.5);
-            g.rect(x - lw / 2, yb - h, lw, h);
-            g.fillStyle = c;
-            g.fill();
+            const height = Math.max(8 * scale, laneWidth * 0.5);
+            ctx.rect(x - laneWidth / 2, bottomY - height, laneWidth, height);
+            ctx.fillStyle = color;
+            ctx.fill();
         }
     } else {
-        const s = lw * 0.46;
-        g.translate(x, yb - s * 0.98);
-        g.rotate(ANG(i, S.keymode));
-        g.moveTo(0, -s * 1.05);
-        g.lineTo(s * 0.95, s * 0.1);
-        g.lineTo(s * 0.4, s * 0.1);
-        g.lineTo(s * 0.4, s * 0.92);
-        g.lineTo(-s * 0.4, s * 0.92);
-        g.lineTo(-s * 0.4, s * 0.1);
-        g.lineTo(-s * 0.95, s * 0.1);
-        g.closePath();
+        // Arrow skin
+        const size = laneWidth * 0.46;
+        ctx.translate(x, bottomY - size * 0.98);
+        ctx.rotate(arrowAngle(lane, settings.keymode));
+
+        ctx.moveTo(0, -size * 1.05);
+        ctx.lineTo(size * 0.95, size * 0.1);
+        ctx.lineTo(size * 0.4, size * 0.1);
+        ctx.lineTo(size * 0.4, size * 0.92);
+        ctx.lineTo(-size * 0.4, size * 0.92);
+        ctx.lineTo(-size * 0.4, size * 0.1);
+        ctx.lineTo(-size * 0.95, size * 0.1);
+        ctx.closePath();
+
         if (mode === 1) {
-            g.strokeStyle = "#f4f5f7";
-            g.lineWidth = Math.max(1, 2 * sc);
-            g.stroke();
+            ctx.strokeStyle = "#f4f5f7";
+            ctx.lineWidth = Math.max(1, 2 * scale);
+            ctx.stroke();
         } else {
-            g.fillStyle = c;
-            g.fill();
-            g.strokeStyle = "rgba(0,0,0,.75)";
-            g.lineWidth = Math.max(1, 2 * sc);
-            g.stroke();
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = "rgba(0,0,0,.75)";
+            ctx.lineWidth = Math.max(1, 2 * scale);
+            ctx.stroke();
         }
     }
-    g.restore();
+
+    ctx.restore();
 }
+
+// =============================================================================
+// 13. MAIN RENDER LOOP
+// =============================================================================
+
 function frame() {
     requestAnimationFrame(frame);
-    const pn = performance.now();
-    sampleClock(pn);
+
+    const nowPerf = performance.now();
+    sampleClock(nowPerf);
     const now = clock();
-    const lw = L.lw;
-    const km = L.km;
-    const tot = L.tot;
-    const fx = L.fx;
-    const hy = L.hy;
-    const pps = PPS;
-    if (G && G.cur !== shownType) {
-        shownType = G.cur;
+
+    const { laneWidth, keymode, totalWidth, fieldX, hitY } = layout;
+    const pps = pixelsPerSecond;
+
+    // Track current pattern type for HUD
+    if (patternState && patternState.currentType !== shownPatternType) {
+        shownPatternType = patternState.currentType;
         uiDirty = true;
     }
-    if (J && !J.over) {
-        const W5 = WINS;
-        const look = H / pps + 0.3;
-        while (J.gen && J.ns + J.gi * J.step < now + look) {
-            const t = J.ns + J.gi * J.step;
-            if (S.len && t - J.ns > S.len) {
-                J.gen = false;
+
+    // ---- Active session logic ----
+    if (session && !session.over) {
+        const lookAhead = canvasHeight / pps + 0.3;
+
+        // Generate upcoming notes
+        while (session.generating && session.noteStart + session.genIndex * session.step < now + lookAhead) {
+            const time = session.noteStart + session.genIndex * session.step;
+
+            if (settings.len && time - session.noteStart > settings.len) {
+                session.generating = false;
                 break;
             }
-            const { r, ln, type } = genRow();
-            const k =
+
+            const { lanes, isLongNote, type } = generateRow();
+
+            // LN length depends on type & difficulty
+            const holdBeats =
                 type === "ln_hold"
-                    ? 2 + ((rnd() * 3) | 0) + Math.round((S.diff - 1) / 3)
+                    ? 2 + ((random() * 3) | 0) + Math.round((settings.diff - 1) / 3)
                     : 2;
-            const t2 = t + k * J.step - Math.min(J.step * 0.5, 0.05);
-            for (const l of r) {
-                if (J.lnEnd[l] <= t - 0.001) {
-                    J.notes.push(ln ? { l, t, t2, d: 0 } : { l, t, d: 0 });
-                    J.lnEnd[l] = ln ? t2 : -1;
-                    J.live++;
-                }
-            }
-            J.gi++;
-        }
-        const t = now - S.offset / 1000;
-        for (let k = J.head; k < J.notes.length; k++) {
-            const n = J.notes[k];
-            if (n.d) {
-                continue;
-            }
-            if (!n.hh) {
-                if (t > n.t + W5[4] / 1000) {
-                    n.d = 2;
-                    J.live--;
-                    reg(5, null);
-                    if (n.t2) {
-                        reg(5, null);
-                    }
-                }
-            } else if (n.hold && t > n.t2 + (W5[4] * 1.5) / 1000) {
-                n.hold = 0;
-                n.d = 1;
-                J.live--;
-                reg(5, null);
-            }
-        }
-        while (
-            J.head < J.notes.length &&
-            J.notes[J.head].d &&
-            (J.notes[J.head].t2 || J.notes[J.head].t) < now - 1
-        ) {
-            J.head++;
-        }
-        if (J.head > 1024) {
-            J.notes.copyWithin(0, J.head);
-            J.notes.length -= J.head;
-            J.head = 0;
-        }
-        if (!J.gen && J.live <= 0) {
-            stop();
-        }
-    }
-    if (pn - lastUI > 100 && (uiDirty || (J && J.last && pn - J.last.at < 600))) {
-        lastUI = pn;
-        uiDirty = false;
-        updateLive();
-    }
-    g.fillStyle = "#040509";
-    g.fillRect(0, 0, W, H);
-    g.fillStyle = "#000";
-    g.fillRect(fx, 0, tot, H);
-    g.fillStyle = "#262938";
-    g.fillRect(fx - 2, 0, 2, H);
-    g.fillRect(fx + tot, 0, 2, H);
-    g.fillStyle = "rgba(255,255,255,.06)";
-    for (let i = 1; i < km; i++) {
-        g.fillRect(fx + i * lw, 0, 1, H);
-    }
-    for (let i = 0; i < km; i++) {
-        shape(fx + i * lw + lw / 2, hy, i, lw, 1, 1);
-    }
-    if (J && !J.over) {
-        for (let k = J.head; k < J.notes.length; k++) {
-            const n = J.notes[k];
-            if (n.d === 1) {
-                continue;
-            }
-            const x = fx + n.l * lw + lw / 2;
-            const a = n.d === 2 ? 0.25 : 1;
-            if (n.t2) {
-                const yt = hy - (n.t2 - now) * pps;
-                const yh = n.hold ? hy : hy - (n.t - now) * pps;
-                if (Math.max(yt, yh) < -60 || Math.min(yt, yh) > H + 60) {
-                    continue;
-                }
-                const bw =
-                    lw * (S.skin === "bar" ? 1 : S.skin === "circle" ? 0.58 : 0.56);
-                const bh = Math.max(0, yh - yt);
-                if (S.skin === "circle") {
-                    g.beginPath();
-                    if (g.roundRect) {
-                        g.roundRect(x - bw / 2, yt, bw, bh, bw / 2);
+            const endTime = time + holdBeats * session.step - Math.min(session.step * 0.5, 0.05);
+
+            for (const lane of lanes) {
+                // Avoid overlapping LNs on same lane
+                if (session.lnEnd[lane] <= time - 0.001) {
+                    if (isLongNote) {
+                        session.notes.push({ lane, time, endTime, done: 0 });
+                        session.lnEnd[lane] = endTime;
                     } else {
-                        g.rect(x - bw / 2, yt, bw, bh);
+                        session.notes.push({ lane, time, done: 0 });
+                        session.lnEnd[lane] = -1;
                     }
-                    g.fillStyle = "#85898c";
-                    g.globalAlpha = a * 0.9;
-                    g.fill();
-                    g.strokeStyle = "#f5f6f7";
-                    g.lineWidth = Math.max(1, lw * 0.025);
-                    g.globalAlpha = a * 0.75;
-                    g.stroke();
-                } else {
-                    g.fillStyle = LC(n.l, km);
-                    g.globalAlpha = a * (S.skin === "bar" ? 0.95 : 0.5);
-                    g.fillRect(x - bw / 2, yt, bw, bh);
+                    session.liveNotes++;
                 }
-                g.globalAlpha = 1;
-                shape(x, yt, n.l, lw, 0, a * 0.55);
-                shape(x, yh, n.l, lw, 0, a);
-            } else {
-                const y = hy - (n.t - now) * pps;
-                if (y < -60 || y > H + 60) {
-                    continue;
+            }
+            session.genIndex++;
+        }
+
+        // Auto-miss notes that went past the window
+        const hitTime = now - settings.offset / 1000;
+        for (let i = session.head; i < session.notes.length; i++) {
+            const note = session.notes[i];
+            if (note.done) continue;
+
+            if (!note.holding) {
+                if (hitTime > note.time + hitWindows[4] / 1000) {
+                    note.done = 2;
+                    session.liveNotes--;
+                    registerJudgement(5, null);
+                    if (note.endTime) registerJudgement(5, null);
                 }
-                shape(x, y, n.l, lw, 0, a);
+            } else if (note.holdActive && hitTime > note.endTime + (hitWindows[4] * 1.5) / 1000) {
+                note.holdActive = 0;
+                note.done = 1;
+                session.liveNotes--;
+                registerJudgement(5, null);
             }
         }
-        if (J.last && pn - J.last.at < 500) {
-            const f = 1 - (pn - J.last.at) / 500;
-            g.textAlign = "center";
-            g.fillStyle = J.last.c;
-            g.globalAlpha = f;
-            g.font = FONT.judge;
-            g.fillText(J.last.t, W / 2, H * 0.35);
-            if (J.last.ms != null) {
-                g.font = FONT.ms;
-                g.fillText(
-                    (J.last.ms > 0 ? "+" : "") + J.last.ms.toFixed(0) + " ms",
-                    W / 2,
-                    H * 0.35 + (18 * H) / 480,
+
+        // Advance head pointer (cleanup old notes)
+        while (
+            session.head < session.notes.length &&
+            session.notes[session.head].done &&
+            (session.notes[session.head].endTime || session.notes[session.head].time) < now - 1
+        ) {
+            session.head++;
+        }
+
+        // Compact array occasionally
+        if (session.head > 1024) {
+            session.notes.copyWithin(0, session.head);
+            session.notes.length -= session.head;
+            session.head = 0;
+        }
+
+        // End session when generation finished and all notes are gone
+        if (!session.generating && session.liveNotes <= 0) {
+            stopSession();
+        }
+    }
+
+    // Throttled HUD update
+    if (nowPerf - lastUIUpdate > 100 && (uiDirty || (session && session.lastJudgement && nowPerf - session.lastJudgement.at < 600))) {
+        lastUIUpdate = nowPerf;
+        uiDirty = false;
+        updateLiveStats();
+    }
+
+    // ---- Drawing ----
+    ctx.fillStyle = "#040509";
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+    // Playfield background
+    ctx.fillStyle = "#000";
+    ctx.fillRect(fieldX, 0, totalWidth, canvasHeight);
+
+    // Side borders
+    ctx.fillStyle = "#262938";
+    ctx.fillRect(fieldX - 2, 0, 2, canvasHeight);
+    ctx.fillRect(fieldX + totalWidth, 0, 2, canvasHeight);
+
+    // Lane dividers
+    ctx.fillStyle = "rgba(255,255,255,.06)";
+    for (let i = 1; i < keymode; i++) {
+        ctx.fillRect(fieldX + i * laneWidth, 0, 1, canvasHeight);
+    }
+
+    // Receptors
+    for (let i = 0; i < keymode; i++) {
+        drawShape(fieldX + i * laneWidth + laneWidth / 2, hitY, i, laneWidth, 1, 1);
+    }
+
+    // Notes
+    if (session && !session.over) {
+        for (let i = session.head; i < session.notes.length; i++) {
+            const note = session.notes[i];
+            if (note.done === 1) continue; // successfully hit
+
+            const x = fieldX + note.lane * laneWidth + laneWidth / 2;
+            const alpha = note.done === 2 ? 0.25 : 1; // missed notes fade
+
+            if (note.endTime) {
+                // Long note body
+                const topY = hitY - (note.endTime - now) * pps;
+                const bottomY = note.holdActive ? hitY : hitY - (note.time - now) * pps;
+
+                if (Math.max(topY, bottomY) < -60 || Math.min(topY, bottomY) > canvasHeight + 60) continue;
+
+                const bodyWidth =
+                    laneWidth * (settings.skin === "bar" ? 1 : settings.skin === "circle" ? 0.58 : 0.56);
+                const bodyHeight = Math.max(0, bottomY - topY);
+
+                if (settings.skin === "circle") {
+                    ctx.beginPath();
+                    if (ctx.roundRect) {
+                        ctx.roundRect(x - bodyWidth / 2, topY, bodyWidth, bodyHeight, bodyWidth / 2);
+                    } else {
+                        ctx.rect(x - bodyWidth / 2, topY, bodyWidth, bodyHeight);
+                    }
+                    ctx.fillStyle = "#85898c";
+                    ctx.globalAlpha = alpha * 0.9;
+                    ctx.fill();
+                    ctx.strokeStyle = "#f5f6f7";
+                    ctx.lineWidth = Math.max(1, laneWidth * 0.025);
+                    ctx.globalAlpha = alpha * 0.75;
+                    ctx.stroke();
+                } else {
+                    ctx.fillStyle = laneColor(note.lane, keymode);
+                    ctx.globalAlpha = alpha * (settings.skin === "bar" ? 0.95 : 0.5);
+                    ctx.fillRect(x - bodyWidth / 2, topY, bodyWidth, bodyHeight);
+                }
+                ctx.globalAlpha = 1;
+
+                // Head & tail
+                drawShape(x, topY, note.lane, laneWidth, 0, alpha * 0.55);
+                drawShape(x, bottomY, note.lane, laneWidth, 0, alpha);
+            } else {
+                // Regular note
+                const y = hitY - (note.time - now) * pps;
+                if (y < -60 || y > canvasHeight + 60) continue;
+                drawShape(x, y, note.lane, laneWidth, 0, alpha);
+            }
+        }
+
+        // Floating judgement popup
+        if (session.lastJudgement && nowPerf - session.lastJudgement.at < 500) {
+            const fade = 1 - (nowPerf - session.lastJudgement.at) / 500;
+            ctx.textAlign = "center";
+            ctx.fillStyle = session.lastJudgement.color;
+            ctx.globalAlpha = fade;
+            ctx.font = fonts.judge;
+            ctx.fillText(session.lastJudgement.text, canvasWidth / 2, canvasHeight * 0.35);
+
+            if (session.lastJudgement.ms != null) {
+                ctx.font = fonts.ms;
+                ctx.fillText(
+                    (session.lastJudgement.ms > 0 ? "+" : "") + session.lastJudgement.ms.toFixed(0) + " ms",
+                    canvasWidth / 2,
+                    canvasHeight * 0.35 + (18 * canvasHeight) / 480
                 );
             }
-            g.globalAlpha = 1;
+            ctx.globalAlpha = 1;
         }
     }
 }
-applyKm(false);
+
+// =============================================================================
+// 14. BOOT
+// =============================================================================
+
+applyKeymode(false);
 frame();
