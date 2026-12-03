@@ -59,6 +59,27 @@ works; serving it statically works too. Keep it that way.
   resets on Miss. Mean error, early/late, UR (stddev x 10), max combo from running sums.
 - `offset` is subtracted from the press time (positive = the player taps late).
 
+## Pattern generator
+
+- One phrase is one bar: `4 * snap` rows. Every type holds its shape for a whole phrase. `mixed`
+  and `ln_mixed` pick a new sub-pattern only at a phrase boundary.
+- `diff` 1-10 maps to `d = (diff - 1) / 9` and changes chord frequency and size, jack length and
+  density, not just a chord coin.
+- Chords land on beat rows (`row % snap === 0`), strongest on the downbeat, and are split across
+  hands. Streams keep a persistent stair/cycle/split direction and mirror to the other hand when
+  one hand would run longer than four notes.
+- Stream = single notes only. Jumpstream = stream with jumps on beats. Handstream = singles,
+  doubles and hands (3-note chords) on beats. Chordstream = 2-4 note chords on every beat over a
+  stream. Jacks/minijacks = repeated-lane bursts with a cooldown. Chordjack = repeated or
+  evolving chords. Trill = two alternating lanes for a phrase. Roll = directional adjacent-lane
+  movement. Bracket = one-hand two-note chords alternating hands. Anchor = one lane repeated
+  inside a moving pattern.
+- Holds own their lane until `row + holdSteps`. `generateRow` returns per-row `count` and
+  `holdSteps`; the frame loop builds `endTime` from `holdSteps * step`, never a fixed length.
+- The generator snapshots keymode, snap, diff and type at session start, so moving a slider
+  mid-run cannot corrupt the current phrase.
+- Keep `generateRow` allocation-free: reuse the lane buffer, the result object and typed arrays.
+
 ## UI
 
 - Dark, flat, compact. Solid docked panels: left settings (Pattern, Stage, Audio, Keys,

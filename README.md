@@ -6,8 +6,13 @@ A little browser thing for warming up your osu!mania fingers. Pick a pattern, tu
 
 ## What’s in it
 
-- 4–10 keys, with a bunch of pattern styles to pick from
+- 4–10 keys, with these pattern styles:
+  - **Rice:** streams, jumpstreams, handstreams, chordstreams, jacks, chordjacks, trills,
+    rolls/stairs, brackets, anchors
+  - **Long notes:** holds, LN streams, LN rolls, LN inverse
 - Set your BPM, scroll speed, snap, difficulty, and session length
+- Difficulty controls how dense the pattern is: chord frequency and size, jack length, and note
+  density all scale with it
 - Play on your keyboard or tap the lanes
 - Tweak your keys, hit sounds, and timing offset; run a quick calibration if you like
 - See your accuracy, combo, judgements, and timing as you play
