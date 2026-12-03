@@ -40,7 +40,8 @@ const DEFAULT_KEY_BINDINGS = {
     10: "asdfvnjkl;",
 };
 
-// Rice (non-LN) pattern types
+// Tap pattern types. LN patterns were removed for now; they need a separate
+// hold-note rewrite later.
 const RICE_TYPES = [
     ["mixed", "Mixed (switches)"],
     ["random", "Random"],
@@ -56,21 +57,13 @@ const RICE_TYPES = [
     ["anchor", "Anchor"],
 ];
 
-// Long-note pattern types
-const LN_TYPES = [
-    ["ln_mixed", "LN mixed"],
-    ["ln_hold", "LN holds"],
-    ["ln_stream", "LN streams"],
-    ["ln_roll", "LN rolls"],
-    ["ln_inverse", "LN inverse"],
-];
-
 // Minimum keymode required for certain patterns
 const MIN_KEYMODE = {
     handstream: 6,
 };
 
-// Sub-pattern pick weights for the mixed modes
+// Sub-pattern pick weights for mixed mode. Chordjacks are gated by difficulty
+// at pick time, not by keymode.
 const MIX_WEIGHTS = [
     ["stream", 18],
     ["jumpstream", 18],
@@ -85,16 +78,9 @@ const MIX_WEIGHTS = [
     ["random", 3],
 ];
 
-const LN_MIX_WEIGHTS = [
-    ["ln_hold", 30],
-    ["ln_stream", 30],
-    ["ln_roll", 20],
-    ["ln_inverse", 20],
-];
-
 // Available pattern types for a given keymode
 const typesFor = (keymode) =>
-    [...RICE_TYPES, ...LN_TYPES].filter((t) => !(MIN_KEYMODE[t[0]] > keymode));
+    RICE_TYPES.filter((t) => !(MIN_KEYMODE[t[0]] > keymode));
 
 // Judgement names, colors, and scoring weights
 const JUDGE_NAMES = ["MAX", "300", "200", "100", "50", "Miss"];
@@ -517,923 +503,925 @@ function playDivisionClick(time) {
 // 7. PATTERN GENERATOR
 // =============================================================================
 
-// ---------------------------------------------------------------------------
-// Phrase-based generator. One bar (4 beats) is one phrase; mixed modes only
-// switch sub-patterns on phrase boundaries. All per-row work reuses buffers.
-// ---------------------------------------------------------------------------
-
+// Tap-only, phrase-based generator. One phrase is one bar (4 * snap rows).
+// A row is { lanes: [...] }; an empty lanes array is a rest. Every pattern type
+// has its own phrase generator; non-stream types never inherit a moving stream
+// skeleton.
 const rowResult = { lanes: null, count: 0, isLongNote: false, type: "", holdSteps: 0 };
 
 function createPatternState() {
-    const keymode = settings.keymode;
-    const snap = Math.max(1, Number(settings.snap) || 4);
+    const keymode = Math.max(1, settings.keymode | 0);
+    const snap = Math.max(1, Math.round(Number(settings.snap) || 4));
     const diff = Number(settings.diff) || 5;
-    const type = settings.type;
-    const km = Math.max(1, keymode | 0);
+    const km = keymode;
     const leftCount = km >> 1;
     const rightStart = km - leftCount;
+    const barRows = Math.max(1, snap * 4);
+    const poolSize = Math.max(barRows, km * snap);
+    const phraseRows = new Array(poolSize);
+    for (let i = 0; i < poolSize; i++) phraseRows[i] = { lanes: [] };
     return {
         keymode: km,
-        snap: Math.max(1, snap | 0),
+        snap: snap,
         diff: diff,
         d: Math.max(0, Math.min(1, (diff - 1) / 9)),
-        baseType: type,
+        baseType: settings.type,
         type: "",
-        currentType: type,
+        currentType: settings.type,
         prevType: "",
-        barRows: Math.max(1, (snap | 0) * 4),
+        barRows: barRows,
+        phraseRows: phraseRows,
+        poolSize: poolSize,
+        phraseRowCount: 0,
+        phraseIndex: 0,
+        phraseGap: 1,
         row: 0,
-        phraseRow: 0,
-        phraseLen: 0,
         buf: new Array(km),
         count: 0,
-        mainLane: -1,
         lastLane: -1,
-        prevLanes: new Int8Array(km),
-        prevCount: 0,
-        handRecent: [0, 0],
-        lnFree: new Int32Array(km),
         leftCount: leftCount,
         rightStart: rightStart,
-        streamPos: km >> 1,
-        streamDir: 1,
+        // stream walker
         streamMode: 0,
-        splitLeftPos: 0,
-        splitRightPos: rightStart,
-        splitLeftDir: 1,
-        splitRightDir: -1,
+        streamPos: 0,
+        streamDir: 1,
+        streamLast: -1,
         splitHand: 0,
-        streamHand: -1,
-        streamHandRun: 0,
-        trillA: -1,
-        trillB: -1,
+        splitPosL: 0,
+        splitPosR: rightStart,
+        splitDirL: 1,
+        splitDirR: -1,
+        // trill
+        trillA: 0,
+        trillB: 1,
         trillToggle: 0,
-        trillRowsLeft: 0,
-        trillRest: 0,
-        trillLastHand: -1,
-        jackLane: -1,
-        jackPrevLane: -1,
-        jackLeft: 0,
-        jackCooldown: 0,
-        cjLanes: new Array(4),
-        cjCount: 0,
-        cjLeft: 0,
-        cjCooldown: 0,
-        cjLaneAge: new Int32Array(km),
-        bracketMode: 0,
-        bracketToggle: 0,
+        // bracket
         bracketA1: 0,
         bracketA2: 1,
         bracketB1: 0,
         bracketB2: 1,
-        pair0: 0,
-        pair1: 1,
-        anchorLane: -1,
-        holdLanes: new Array(3),
-        holdCount: 0,
-        holdStartRow: -1,
-        holdUntilRow: -1,
-        invHoldLane: -1,
-        invHoldUntil: -1,
-        invHoldHand: 2,
-        allowEmpty: false,
-        holdSteps: 0,
-        isLongNote: false,
+        // anchor
+        anchorLane: 0,
+        anchorPos: 0,
+        anchorDir: 1,
+        // roll
+        rollCycle: new Array(km),
+        // chordjack
+        cjLanes: new Array(km),
+        cjCount: 0,
     };
 }
 
-function laneHand(st, lane) {
+function laneHandOf(st, lane) {
     if (lane < st.leftCount) return 0;
     if (lane >= st.rightStart) return 1;
     return 2;
 }
 
-function laneBusy(st, lane) {
-    return lane < 0 || lane >= st.keymode || st.row < st.lnFree[lane];
+function resetPhrase(st, size) {
+    if (size > st.poolSize) size = st.poolSize;
+    st.phraseRowCount = size;
+    for (let i = 0; i < size; i++) st.phraseRows[i].lanes.length = 0;
 }
 
-function hasLane(st, lane) {
-    for (let i = 0; i < st.count; i++) if (st.buf[i] === lane) return true;
+function rowHasLane(row, lane) {
+    for (let i = 0; i < row.lanes.length; i++) if (row.lanes[i] === lane) return true;
     return false;
 }
 
-function prevHasLane(st, lane) {
-    for (let i = 0; i < st.prevCount; i++) if (st.prevLanes[i] === lane) return true;
-    return false;
-}
-
-function addLane(st, lane) {
-    if (laneBusy(st, lane) || hasLane(st, lane)) return false;
-    st.buf[st.count++] = lane;
+function rowAddLane(st, row, lane) {
+    if (lane < 0 || lane >= st.keymode || rowHasLane(row, lane)) return false;
+    row.lanes.push(lane);
     return true;
 }
 
-function fallbackLane(st, avoid) {
-    let best = -1;
-    let bestScore = -1e9;
-    for (let lane = 0; lane < st.keymode; lane++) {
-        if (laneBusy(st, lane) || lane === avoid) continue;
-        const h = laneHand(st, lane);
-        let score = random() * 2;
-        if (h === 0) score += 2 - st.handRecent[0];
-        else if (h === 1) score += 2 - st.handRecent[1];
-        else score += 1;
-        if (!prevHasLane(st, lane)) score += 0.8;
-        if (score > bestScore) {
-            bestScore = score;
-            best = lane;
-        }
-    }
-    if (best < 0) {
-        for (let lane = 0; lane < st.keymode; lane++) if (!laneBusy(st, lane)) return lane;
-    }
-    return best;
-}
-
-function pickLaneInHand(st, hand, avoid1, avoid2) {
-    let best = -1;
-    let seen = 0;
-    for (let lane = 0; lane < st.keymode; lane++) {
-        if (laneBusy(st, lane) || lane === avoid1 || lane === avoid2) continue;
-        const h = laneHand(st, lane);
-        if (hand === 0 && h !== 0) continue;
-        if (hand === 1 && h !== 1) continue;
-        if (hand === 2 && h !== 2) continue;
-        seen++;
-        if (random() < 1 / seen) best = lane;
-    }
-    return best;
-}
-
-function pickBalancedLane(st, avoid1, avoid2) {
-    let best = -1;
-    let bestScore = -1e9;
-    for (let lane = 0; lane < st.keymode; lane++) {
-        if (laneBusy(st, lane) || lane === avoid1 || lane === avoid2) continue;
-        const h = laneHand(st, lane);
-        let score = random() * 2;
-        if (h === 0) score -= st.handRecent[0] * 0.7;
-        else if (h === 1) score -= st.handRecent[1] * 0.7;
-        if (!prevHasLane(st, lane)) score += 1;
-        else score -= 0.8;
-        if (score > bestScore) {
-            bestScore = score;
-            best = lane;
-        }
-    }
-    return best;
-}
-
-function pickChordLane(st, base, firstExtra, avoidPrevChance) {
-    const baseHand = laneHand(st, base);
-    let best = -1;
-    let bestScore = -1e9;
-    for (let lane = 0; lane < st.keymode; lane++) {
-        if (lane === base || laneBusy(st, lane) || hasLane(st, lane)) continue;
-        const h = laneHand(st, lane);
-        let score = random() * 2.5;
-        if (firstExtra) {
-            if (baseHand === 0 && h === 1) score += 4;
-            else if (baseHand === 1 && h === 0) score += 4;
-            else if (h === 2) score += 2;
-            else score -= 2;
-        }
-        const dist = lane > base ? lane - base : base - lane;
-        if (dist >= 2) score += 1.5;
-        else score -= 1;
-        if (prevHasLane(st, lane)) score -= 1.2 + avoidPrevChance * 2;
-        else score += 0.6;
-        if (h === 0) score -= st.handRecent[0] * 0.6;
-        else if (h === 1) score -= st.handRecent[1] * 0.6;
-        if (score > bestScore) {
-            bestScore = score;
-            best = lane;
-        }
-    }
-    return best;
-}
-
-function addChord(st, base, size, avoidPrevChance) {
+function pickRandomLane(st, avoidA, avoidB) {
+    const km = st.keymode;
+    let lane = (random() * km) | 0;
     let guard = 0;
-    while (st.count < size && guard++ < st.keymode * 2) {
-        const lane = pickChordLane(st, base, st.count === 1, avoidPrevChance);
-        if (lane < 0 || !addLane(st, lane)) break;
-    }
-}
-
-function nextSplitLane(st) {
-    let lane;
-    if (st.splitHand === 0) {
-        lane = st.splitLeftPos;
-        st.splitLeftPos += st.splitLeftDir;
-        if (st.splitLeftPos < 0) {
-            st.splitLeftPos = 0;
-            st.splitLeftDir = 1;
-        } else if (st.splitLeftPos >= st.leftCount) {
-            st.splitLeftPos = st.leftCount - 1;
-            st.splitLeftDir = -1;
+    while (guard++ < km * 3 && (lane === avoidA || lane === avoidB)) lane = (random() * km) | 0;
+    if (lane === avoidA || lane === avoidB) {
+        for (let i = 0; i < km; i++) {
+            if (i !== avoidA && i !== avoidB) return i;
         }
-        st.splitHand = 1;
-    } else {
-        lane = st.splitRightPos;
-        st.splitRightPos += st.splitRightDir;
-        if (st.splitRightPos < st.rightStart) {
-            st.splitRightPos = st.rightStart;
-            st.splitRightDir = 1;
-        } else if (st.splitRightPos >= st.keymode) {
-            st.splitRightPos = st.keymode - 1;
-            st.splitRightDir = -1;
-        }
-        st.splitHand = 0;
     }
     return lane;
 }
 
-function nextStreamLane(st) {
+function pickLaneInRange(st, start, end, avoidA, avoidB) {
+    const n = end - start;
+    if (n <= 0) return -1;
+    let lane = start + ((random() * n) | 0);
+    let guard = 0;
+    while (guard++ < n * 3 && (lane === avoidA || lane === avoidB)) lane = start + ((random() * n) | 0);
+    if (lane === avoidA || lane === avoidB) {
+        for (let i = start; i < end; i++) if (i !== avoidA && i !== avoidB) return i;
+        return -1;
+    }
+    return lane;
+}
+
+function pickLaneInHand(st, hand, avoidA, avoidB) {
+    if (hand === 0) return pickLaneInRange(st, 0, st.leftCount, avoidA, avoidB);
+    if (hand === 1) return pickLaneInRange(st, st.rightStart, st.keymode, avoidA, avoidB);
+    return pickRandomLane(st, avoidA, avoidB);
+}
+
+function buildChord(st, row, base, size) {
+    if (size > st.keymode) size = st.keymode;
+    rowAddLane(st, row, base);
+    if (size <= 1) return row.lanes.length;
     const km = st.keymode;
-    let lane = -1;
+    let guard = 0;
+    while (row.lanes.length < size && guard++ < km * 3) {
+        let lane;
+        if (size >= 3 && row.lanes.length === 1) {
+            const baseHand = laneHandOf(st, base);
+            const otherHand = baseHand === 0 ? 1 : baseHand === 1 ? 0 : (random() < 0.5 ? 0 : 1);
+            lane = pickLaneInHand(st, otherHand, base, -1);
+            if (lane < 0) lane = pickRandomLane(st, base, -1);
+        } else {
+            lane = pickRandomLane(st, base, row.lanes[row.lanes.length - 1]);
+        }
+        if (lane >= 0) rowAddLane(st, row, lane);
+    }
+    return row.lanes.length;
+}
+
+// Default density is 1/8, with 1/16 bursts that become common at high difficulty.
+function chooseGap(st) {
+    const base = Math.max(1, Math.floor(st.snap / 2));
+    const burst = Math.max(1, Math.floor(st.snap / 4));
+    if (burst < base && random() < 0.05 + 0.45 * st.d) return burst;
+    return base;
+}
+
+function initStream(st) {
+    const km = st.keymode;
+    st.streamLast = st.lastLane;
+    st.streamPos = st.lastLane >= 0 ? st.lastLane : ((random() * km) | 0);
+    st.streamDir = random() < 0.5 ? 1 : -1;
+    st.splitHand = random() < 0.5 ? 0 : 1;
+    st.splitPosL = (random() * st.leftCount) | 0;
+    st.splitPosR = st.rightStart + ((random() * (km - st.rightStart)) | 0);
+    st.splitDirL = random() < 0.5 ? 1 : -1;
+    st.splitDirR = random() < 0.5 ? 1 : -1;
+    const r = random();
+    if (r < 0.45) st.streamMode = 0;       // stairs
+    else if (r < 0.72) st.streamMode = 3;  // random walk
+    else st.streamMode = 2;                // split hands
+}
+
+function nextLaneInHand(st, hand) {
+    if (hand === 0) {
+        let p = st.splitPosL + st.splitDirL;
+        if (p < 0 || p >= st.leftCount) {
+            st.splitDirL = -st.splitDirL;
+            p = st.splitPosL + st.splitDirL;
+        }
+        if (p < 0) p = 0;
+        if (p >= st.leftCount) p = st.leftCount - 1;
+        st.splitPosL = p;
+        return p;
+    }
+    if (hand === 1) {
+        let p = st.splitPosR + st.splitDirR;
+        if (p < st.rightStart || p >= st.keymode) {
+            st.splitDirR = -st.splitDirR;
+            p = st.splitPosR + st.splitDirR;
+        }
+        if (p < st.rightStart) p = st.rightStart;
+        if (p >= st.keymode) p = st.keymode - 1;
+        st.splitPosR = p;
+        return p;
+    }
+    return pickRandomLane(st, st.streamLast, -1);
+}
+
+function nextStreamNote(st) {
+    const km = st.keymode;
+    let lane = st.streamLast;
     let guard = 0;
     do {
-        if (st.streamMode === 2) {
-            lane = nextSplitLane(st);
-        } else if (st.streamMode === 0) {
+        if (st.streamMode === 0) {
             let next = st.streamPos + st.streamDir;
             if (next < 0 || next >= km) {
                 st.streamDir = -st.streamDir;
                 next = st.streamPos + st.streamDir;
             }
             st.streamPos = next;
-            lane = st.streamPos;
+            lane = next;
+        } else if (st.streamMode === 2) {
+            st.splitHand ^= 1;
+            lane = nextLaneInHand(st, st.splitHand);
         } else {
-            st.streamPos = (st.streamPos + st.streamDir + km) % km;
-            lane = st.streamPos;
+            lane = pickRandomLane(st, st.streamLast, -1);
         }
         guard++;
-    } while (guard < km * 2 && (laneBusy(st, lane) || lane === st.lastLane));
-
-    // Keep streams from camping on one hand: mirror into the other hand when
-    // a stair or cycle keeps turning inside the same half.
-    if (st.streamMode !== 2) {
-        const h = laneHand(st, lane);
-        const maxRun = st.d < 0.5 ? 3 : 4;
-        if (h !== 2 && h === st.streamHand && st.streamHandRun >= maxRun) {
-            let alt = km - 1 - lane;
-            let altHand = laneHand(st, alt);
-            if (altHand === h || altHand === 2) {
-                alt = h === 0 ? st.rightStart : st.leftCount - 1;
-                altHand = laneHand(st, alt);
-            }
-            if (!laneBusy(st, alt) && alt !== st.lastLane) {
-                lane = alt;
-                st.streamPos = alt;
-                st.streamDir = altHand === 0 ? 1 : -1;
-            }
-        }
-    }
-
-    if (laneBusy(st, lane) || lane === st.lastLane) {
-        lane = fallbackLane(st, st.lastLane);
-        if (lane < 0) lane = fallbackLane(st, -1);
-    }
-    const finalHand = laneHand(st, lane);
-    if (finalHand === 2) {
-        st.streamHand = -1;
-        st.streamHandRun = 0;
-    } else if (finalHand === st.streamHand) {
-        st.streamHandRun++;
-    } else {
-        st.streamHand = finalHand;
-        st.streamHandRun = 1;
-    }
-    st.lastLane = lane;
-    st.mainLane = lane;
+    } while (guard < km * 3 && lane === st.streamLast);
+    if (lane === st.streamLast) lane = pickRandomLane(st, st.streamLast, -1);
+    st.streamLast = lane;
+    st.streamPos = lane;
     return lane;
 }
 
-function chooseStreamMode(st, type) {
-    st.streamPos = st.lastLane >= 0 ? st.lastLane : st.keymode >> 1;
-    st.streamDir = random() < 0.5 ? 1 : -1;
-    if (type === "roll") {
-        st.streamMode = random() < 0.65 ? 0 : 1;
-    } else {
-        const r = random();
-        if (st.d < 0.35) st.streamMode = r < 0.7 ? 0 : 1;
-        else if (r < 0.42) st.streamMode = 0;
-        else if (r < 0.7) st.streamMode = 1;
-        else st.streamMode = 2;
+function fillSingleStream(st, gap) {
+    for (let i = 0; i < st.phraseRowCount; i += gap) {
+        rowAddLane(st, st.phraseRows[i], nextStreamNote(st));
     }
-    st.splitLeftPos = (random() * st.leftCount) | 0;
-    st.splitRightPos = st.rightStart + ((random() * (st.keymode - st.rightStart)) | 0);
-    st.splitLeftDir = random() < 0.5 ? 1 : -1;
-    st.splitRightDir = random() < 0.5 ? 1 : -1;
-    st.splitHand = random() < 0.5 ? 0 : 1;
 }
 
-function pickTrillPair(st) {
-    const km = st.keymode;
-    const oldA = st.trillA;
-    const oldB = st.trillB;
-    for (let attempt = 0; attempt < 16; attempt++) {
-        let a;
-        let b;
-        let pairHand;
-        const preferTwoHand = km <= 4 ? random() < 0.72 : random() < 0.5;
-        if (preferTwoHand) {
-            const g = (random() * st.leftCount) | 0;
-            a = st.leftCount - 1 - g;
-            b = st.rightStart + g;
-            pairHand = 2;
-        } else {
-            let hand;
-            if (st.trillLastHand === 0) hand = 1;
-            else if (st.trillLastHand === 1) hand = 0;
-            else hand = random() < 0.5 ? 0 : 1;
-            if (hand === 0) {
-                const n = st.leftCount;
-                a = (random() * n) | 0;
-                b = (random() * n) | 0;
-            } else {
-                const n = km - st.rightStart;
-                a = st.rightStart + ((random() * n) | 0);
-                b = st.rightStart + ((random() * n) | 0);
-            }
-            pairHand = hand;
+function generateStream(st) {
+    resetPhrase(st, st.barRows);
+    initStream(st);
+    fillSingleStream(st, st.phraseGap);
+}
+
+function generateJumpstream(st) {
+    resetPhrase(st, st.barRows);
+    initStream(st);
+    const gap = st.phraseGap;
+    const jumpEvery = Math.max(2 * gap, st.d < 0.5 ? st.snap * 2 : st.snap);
+    for (let i = 0; i < st.phraseRowCount; i += gap) {
+        const lane = nextStreamNote(st);
+        const row = st.phraseRows[i];
+        rowAddLane(st, row, lane);
+        if (i % jumpEvery === 0) {
+            const hand = laneHandOf(st, lane);
+            const otherHand = hand === 0 ? 1 : hand === 1 ? 0 : (random() < 0.5 ? 0 : 1);
+            const extra = pickLaneInHand(st, otherHand, lane, -1);
+            if (extra >= 0) rowAddLane(st, row, extra);
         }
-        if (a === b) continue;
-        if ((a === oldA && b === oldB) || (a === oldB && b === oldA)) continue;
-        st.trillA = a;
-        st.trillB = b;
-        st.trillLastHand = pairHand;
-        return;
-    }
-    st.trillA = 0;
-    st.trillB = st.keymode - 1;
-    st.trillLastHand = 2;
-}
-
-function pickPairInRange(st, start, end, gapMin, gapMax) {
-    const n = end - start;
-    if (n < 2) {
-        st.pair0 = start;
-        st.pair1 = start;
-        return;
-    }
-    const span = Math.min(gapMax, n - 1);
-    const gap = gapMin + ((random() * (span - gapMin + 1)) | 0);
-    const lo = start + ((random() * (n - gap)) | 0);
-    st.pair0 = lo;
-    st.pair1 = lo + gap;
-}
-
-function pickBracket(st) {
-    // 1 = one-hand brackets (the real bracket shape), 0 = cross-hand jumps.
-    st.bracketMode = random() < 0.7 ? 1 : 0;
-    const gapMax = st.d > 0.5 ? 2 : 1;
-    pickPairInRange(st, 0, st.leftCount, 1, gapMax);
-    st.bracketA1 = st.pair0;
-    st.bracketA2 = st.pair1;
-    pickPairInRange(st, st.rightStart, st.keymode, 1, gapMax);
-    st.bracketB1 = st.pair0;
-    st.bracketB2 = st.pair1;
-}
-
-function pickAnchor(st) {
-    let lane;
-    let guard = 0;
-    do {
-        lane = (random() * st.keymode) | 0;
-        guard++;
-    } while (guard < 12 && (laneBusy(st, lane) || lane === st.anchorLane));
-    st.anchorLane = lane;
-}
-
-function beginPhrase(st) {
-    let type;
-    if (st.baseType === "mixed") type = pickWeightedType(MIX_WEIGHTS, st.keymode);
-    else if (st.baseType === "ln_mixed") type = pickWeightedType(LN_MIX_WEIGHTS, st.keymode);
-    else type = st.baseType;
-
-    st.prevType = st.type;
-    st.type = type;
-    st.currentType = type;
-    st.phraseRow = 0;
-    st.phraseLen = st.barRows;
-    if (type === "ln_hold" || type === "ln_inverse") st.phraseLen *= 2;
-
-    switch (type) {
-        case "stream":
-        case "jumpstream":
-        case "handstream":
-        case "chordstream":
-        case "roll":
-            chooseStreamMode(st, type);
-            break;
-        case "trill":
-            pickTrillPair(st);
-            st.trillRowsLeft = st.snap * (st.d < 0.35 ? 1 : st.d < 0.75 ? 2 : 3);
-            st.trillRest = st.d < 0.3 ? st.snap : 0;
-            st.trillToggle = random() < 0.5 ? 0 : 1;
-            break;
-        case "bracket":
-            pickBracket(st);
-            st.bracketToggle = random() < 0.5 ? 0 : 1;
-            break;
-        case "anchor":
-            pickAnchor(st);
-            chooseStreamMode(st, "stream");
-            break;
-        case "jacks":
-        case "chordjack":
-            chooseStreamMode(st, "stream");
-            break;
-        case "ln_stream":
-        case "ln_roll":
-            chooseStreamMode(st, "stream");
-            break;
-        case "ln_inverse":
-            st.invHoldLane = -1;
-            st.invHoldUntil = -1;
-            break;
-        default:
-            break;
     }
 }
 
-function pickWeightedType(table, keymode) {
+function generateHandstream(st) {
+    resetPhrase(st, st.barRows);
+    initStream(st);
+    const gap = st.phraseGap;
+    const handEvery = Math.max(2 * gap, st.d < 0.5 ? st.snap * 2 : st.snap);
+    let chordIndex = 0;
+    for (let i = 0; i < st.phraseRowCount; i += gap) {
+        const lane = nextStreamNote(st);
+        const row = st.phraseRows[i];
+        rowAddLane(st, row, lane);
+        if (i % handEvery === 0) {
+            const isHand = chordIndex === 0 || random() < 0.35 + 0.65 * st.d;
+            buildChord(st, row, lane, isHand ? 3 : 2);
+            chordIndex++;
+        }
+    }
+}
+
+function generateChordstream(st) {
+    resetPhrase(st, st.barRows);
+    initStream(st);
+    const gap = st.phraseGap;
+    const chordEvery = Math.max(2 * gap, st.d < 0.55 ? st.snap * 2 : st.snap);
+    let chordIndex = 0;
+    for (let i = 0; i < st.phraseRowCount; i += gap) {
+        const lane = nextStreamNote(st);
+        const row = st.phraseRows[i];
+        rowAddLane(st, row, lane);
+        if (i % chordEvery === 0) {
+            let size;
+            if (st.keymode === 4) {
+                size = st.d < 0.45 ? 2 : (random() < 0.5 ? 3 : 4);
+            } else {
+                size = st.d < 0.5 ? 3 : (random() < 0.6 ? 3 : 4);
+            }
+            buildChord(st, row, lane, size);
+            chordIndex++;
+        }
+    }
+}
+
+function pickTrillPair(st, oldA, oldB) {
+    const km = st.keymode;
+    let a;
+    let b;
+    const twoHand = km <= 4 ? random() < 0.5 : random() < 0.55;
+    if (twoHand) {
+        a = (random() * st.leftCount) | 0;
+        b = st.rightStart + ((random() * (km - st.rightStart)) | 0);
+    } else {
+        const hand = random() < 0.5 ? 0 : 1;
+        if (hand === 0) {
+            a = (random() * Math.max(1, st.leftCount - 1)) | 0;
+            b = a + 1;
+        } else {
+            const start = st.rightStart;
+            const n = Math.max(1, km - start - 1);
+            a = start + ((random() * n) | 0);
+            b = a + 1;
+        }
+    }
+    if (a === b) b = (b + 1) % km;
+    if (oldA >= 0 && ((a === oldA && b === oldB) || (a === oldB && b === oldA))) {
+        let nb = (b + 1) % km;
+        if (nb === a) nb = (nb + 1) % km;
+        b = nb;
+    }
+    if (a === b) b = (b + 1) % km;
+    st.trillA = a;
+    st.trillB = b;
+}
+
+function generateTrill(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    const slots = Math.floor(st.phraseRowCount / gap);
+    if (slots < 3) return;
+    pickTrillPair(st, -1, -1);
+    let a = st.trillA;
+    let b = st.trillB;
+    let last = st.lastLane;
+    let toggle = random() < 0.5 ? 0 : 1;
+    let segLeft = 0;
+    const segLen = Math.max(4, 4 + Math.round(st.d * 12));
+    let k = 0;
+    while (k < slots) {
+        const remaining = slots - k;
+        if (segLeft === 0) {
+            if (k > 0 && st.d >= 0.35) {
+                pickTrillPair(st, a, b);
+                a = st.trillA;
+                b = st.trillB;
+            }
+            segLeft = Math.min(remaining, segLen);
+            if (remaining - segLeft > 0 && remaining - segLeft < 3) segLeft = remaining;
+            if (last === (toggle ? b : a)) toggle ^= 1;
+        }
+        const lane = toggle ? b : a;
+        toggle ^= 1;
+        rowAddLane(st, st.phraseRows[k * gap], lane);
+        last = lane;
+        segLeft--;
+        k++;
+    }
+    st.lastLane = last;
+}
+
+function fillRollCycle(st, prevLast) {
+    const cols = st.keymode;
+    const cycle = st.rollCycle;
+    const mode = (random() * 4) | 0;
+    if (mode === 0) {
+        for (let i = 0; i < cols; i++) cycle[i] = i;
+    } else if (mode === 1) {
+        for (let i = 0; i < cols; i++) cycle[i] = cols - 1 - i;
+    } else if (mode === 2) {
+        let lo = 0;
+        let hi = cols - 1;
+        let k = 0;
+        while (lo <= hi) {
+            cycle[k++] = lo++;
+            if (lo <= hi) cycle[k++] = hi--;
+        }
+    } else {
+        // Rotated sweep: still visits every lane once, but starts elsewhere.
+        const start = (random() * cols) | 0;
+        const dir = random() < 0.5 ? 1 : -1;
+        for (let i = 0; i < cols; i++) cycle[i] = (start + dir * i + cols * 4) % cols;
+    }
+    if (cycle[0] === prevLast) {
+        const first = cycle[0];
+        for (let i = 0; i < cols - 1; i++) cycle[i] = cycle[i + 1];
+        cycle[cols - 1] = first;
+    }
+}
+
+function generateRoll(st) {
+    const cols = st.keymode;
+    // Easy rolls move at 1/4 (one lane per beat at snap 4); harder ones use the
+    // phrase density, with 1/16 bursts at the top end.
+    let gap = st.d < 0.3 ? st.snap : st.phraseGap;
+    if (cols * gap > st.barRows) gap = Math.max(1, Math.floor(st.barRows / cols));
+    const rowCount = Math.max(st.barRows, cols * gap);
+    resetPhrase(st, rowCount);
+    const slots = Math.floor(st.phraseRowCount / gap);
+    let noteIndex = 0;
+    let prevLast = st.lastLane;
+    while (noteIndex < slots) {
+        fillRollCycle(st, prevLast);
+        const count = Math.min(cols, slots - noteIndex);
+        for (let j = 0; j < count; j++) {
+            const lane = st.rollCycle[j];
+            rowAddLane(st, st.phraseRows[(noteIndex + j) * gap], lane);
+            prevLast = lane;
+        }
+        noteIndex += count;
+    }
+    st.lastLane = prevLast;
+}
+
+function pickBracketPair(st, hand) {
+    let start;
+    let end;
+    if (hand === 0) {
+        start = 0;
+        end = st.leftCount;
+    } else {
+        start = st.rightStart;
+        end = st.keymode;
+    }
+    if (end - start < 2) return false;
+    const a = start + ((random() * (end - start - 1)) | 0);
+    if (hand === 0) {
+        st.bracketA1 = a;
+        st.bracketA2 = a + 1;
+    } else {
+        st.bracketB1 = a;
+        st.bracketB2 = a + 1;
+    }
+    return true;
+}
+
+function generateBracket(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    const slots = Math.floor(st.phraseRowCount / gap);
+    if (slots < 2) return;
+    if (!pickBracketPair(st, 0) || !pickBracketPair(st, 1)) return;
+    const segLen = Math.max(4, 4 + Math.round(st.d * 8));
+    let segLeft = 0;
+    let hand = random() < 0.5 ? 0 : 1;
+    for (let k = 0; k < slots; k++) {
+        if (segLeft === 0) {
+            if (k > 0 && st.d >= 0.35) {
+                pickBracketPair(st, 0);
+                pickBracketPair(st, 1);
+            }
+            segLeft = Math.min(slots - k, segLen);
+        }
+        segLeft--;
+        const row = st.phraseRows[k * gap];
+        if (hand === 0) {
+            rowAddLane(st, row, st.bracketA1);
+            rowAddLane(st, row, st.bracketA2);
+        } else {
+            rowAddLane(st, row, st.bracketB1);
+            rowAddLane(st, row, st.bracketB2);
+        }
+        hand ^= 1;
+    }
+}
+
+function anchorNextLane(st, anchor, lastLane) {
+    const km = st.keymode;
+    for (let guard = 0; guard < km * 3; guard++) {
+        let p = st.anchorPos + st.anchorDir;
+        if (p < 0 || p >= km) {
+            st.anchorDir = -st.anchorDir;
+            p = st.anchorPos + st.anchorDir;
+        }
+        if (p < 0) p = 0;
+        if (p >= km) p = km - 1;
+        st.anchorPos = p;
+        if (p !== anchor && p !== lastLane) return p;
+    }
+    return pickRandomLane(st, anchor, lastLane);
+}
+
+function generateAnchor(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    const slots = Math.floor(st.phraseRowCount / gap);
+    if (slots < 4) return;
+    const anchor = (random() * st.keymode) | 0;
+    st.anchorLane = anchor;
+    st.anchorPos = anchor === 0 ? 1 : 0;
+    st.anchorDir = random() < 0.5 ? 1 : -1;
+    // Low difficulty leaves one anchor slot empty; high difficulty anchors on
+    // every second note.
+    const skipSlot = st.d < 0.3 && slots >= 8 ? 4 : -1;
+    let lastLane = -1;
+    for (let k = 0; k < slots; k++) {
+        const row = st.phraseRows[k * gap];
+        if ((k & 1) === 0 && k !== skipSlot) {
+            rowAddLane(st, row, anchor);
+            lastLane = anchor;
+        } else {
+            const lane = anchorNextLane(st, anchor, lastLane);
+            rowAddLane(st, row, lane);
+            lastLane = lane;
+        }
+    }
+    st.lastLane = lastLane;
+}
+
+function generateRandom(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    for (let i = 0; i < st.phraseRowCount; i += gap) {
+        if (random() < 0.18 + 0.4 * (1 - st.d)) continue;
+        const row = st.phraseRows[i];
+        let size = 1;
+        if (random() < 0.15 + 0.5 * st.d) size = 2;
+        if (st.d > 0.7 && random() < 0.2 * st.d) size = 3;
+        const base = pickRandomLane(st, -1, -1);
+        buildChord(st, row, base, Math.min(size, st.keymode));
+    }
+}
+
+function generateJacks(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    const slots = Math.floor(st.phraseRowCount / gap);
+    if (slots < 4) return;
+    const burstLen = Math.max(3, Math.min(3 + Math.round(st.d * 4), slots - 1));
+    const restSlots = Math.max(1, Math.round(3 - 2 * st.d));
+    let slot = 0;
+    let lane = pickRandomLane(st, st.lastLane, -1);
+    let first = true;
+    while (slot < slots) {
+        if (!first) lane = pickRandomLane(st, lane, -1);
+        first = false;
+        const burst = Math.min(burstLen, slots - slot);
+        for (let n = 0; n < burst; n++) {
+            rowAddLane(st, st.phraseRows[slot * gap], lane);
+            slot++;
+        }
+        slot += restSlots;
+    }
+}
+
+function generateChordjack(st) {
+    resetPhrase(st, st.barRows);
+    const gap = st.phraseGap;
+    const slots = Math.floor(st.phraseRowCount / gap);
+    if (slots < 2) return;
+    const baseSize = st.keymode >= 4 ? (st.d < 0.35 ? 2 : st.d < 0.75 ? 3 : 4) : 2;
+    const restChance = st.d < 0.55 ? 0.18 * (1 - st.d) : 0;
+    const prev = st.cjLanes;
+    let prevCount = 0;
+    let chordCount = 0;
+    for (let k = 0; k < slots; k++) {
+        if (k > 0 && chordCount >= 2 && random() < restChance) continue;
+        const row = st.phraseRows[k * gap];
+        let size = Math.min(baseSize, st.keymode);
+        if (k > 0 && size > 2 && random() < 0.35) size--;
+        const keep = prevCount > 0 ? Math.min(prevCount, Math.max(1, size - (random() < 0.3 ? 1 : 0))) : 0;
+        for (let i = 0; i < keep; i++) rowAddLane(st, row, prev[i]);
+        let guard = 0;
+        while (row.lanes.length < size && guard++ < st.keymode * 3) {
+            const lane = pickRandomLane(st, -1, row.lanes[row.lanes.length - 1]);
+            rowAddLane(st, row, lane);
+        }
+        if (row.lanes.length < 2) {
+            const extra = pickRandomLane(st, row.lanes[0], -1);
+            if (extra >= 0) rowAddLane(st, row, extra);
+        }
+        prevCount = row.lanes.length;
+        for (let i = 0; i < prevCount; i++) prev[i] = row.lanes[i];
+        chordCount++;
+    }
+}
+
+const PATTERN_GENERATORS = {
+    stream: generateStream,
+    jumpstream: generateJumpstream,
+    handstream: generateHandstream,
+    chordstream: generateChordstream,
+    jacks: generateJacks,
+    chordjack: generateChordjack,
+    trill: generateTrill,
+    roll: generateRoll,
+    bracket: generateBracket,
+    anchor: generateAnchor,
+    random: generateRandom,
+};
+
+function pickWeightedType(table, keymode, d) {
     let total = 0;
     for (let i = 0; i < table.length; i++) {
-        const min = MIN_KEYMODE[table[i][0]] || 0;
-        if (keymode >= min) total += table[i][1];
+        const type = table[i][0];
+        if ((MIN_KEYMODE[type] || 0) > keymode) continue;
+        if (type === "chordjack" && d < 0.5) continue;
+        total += table[i][1];
     }
-    if (total <= 0) return table[0][0];
+    if (total <= 0) return "stream";
     let r = random() * total;
-    let last = table[0][0];
+    let last = "stream";
     for (let i = 0; i < table.length; i++) {
-        const min = MIN_KEYMODE[table[i][0]] || 0;
-        if (keymode < min) continue;
-        last = table[i][0];
+        const type = table[i][0];
+        if ((MIN_KEYMODE[type] || 0) > keymode) continue;
+        if (type === "chordjack" && d < 0.5) continue;
+        last = type;
         r -= table[i][1];
-        if (r <= 0) return table[i][0];
+        if (r <= 0) return type;
     }
     return last;
 }
 
-function rowStream(st) {
-    const lane = nextStreamLane(st);
-    if (addLane(st, lane)) st.mainLane = lane;
-}
-
-function rowRoll(st) {
-    const lane = nextStreamLane(st);
-    if (addLane(st, lane)) st.mainLane = lane;
-    if (st.d >= 0.7 && st.phraseRow % st.snap === 0 && random() < 0.2 + 0.2 * st.d) {
-        const offset = st.streamDir * (2 + ((random() * 2) | 0));
-        const extra = lane + offset;
-        if (extra >= 0 && extra < st.keymode && !laneBusy(st, extra)) addLane(st, extra);
-    }
-}
-
-function rowJumpstream(st) {
-    const base = nextStreamLane(st);
-    if (!addLane(st, base)) return;
-    st.mainLane = base;
-    const onBeat = st.phraseRow % st.snap === 0;
-    const downbeat = st.phraseRow % st.barRows === 0;
-    let chord = 1;
-    if (onBeat) {
-        let chance = 0.22 + 0.66 * st.d;
-        if (downbeat) chance += 0.12;
-        if (random() < chance) chord = 2;
-    } else if (st.snap >= 2 && st.phraseRow % (st.snap >> 1) === 0 && st.d > 0.5 && random() < 0.1 + 0.25 * st.d) {
-        chord = 2;
-    }
-    if (chord === 2) addChord(st, base, 2, 0.35);
-}
-
-function rowHandstream(st) {
-    const base = nextStreamLane(st);
-    if (!addLane(st, base)) return;
-    st.mainLane = base;
-    const onBeat = st.phraseRow % st.snap === 0;
-    let size = 1;
-    if (onBeat) {
-        const phase = ((st.phraseRow / st.snap) | 0) & 3;
-        if (phase === 0) size = st.d < 0.25 ? 2 : 3;
-        else if (phase === 2) size = st.d < 0.15 ? 1 : 2;
-        else if (phase === 3 && st.d > 0.7 && random() < 0.5) size = 3;
-        if (size > 1 && random() > 0.35 + 0.6 * st.d) size = 1;
-    }
-    if (size > 2) size = 3;
-    if (size > 1) addChord(st, base, size, 0.3);
-}
-
-function rowChordstream(st) {
-    const base = nextStreamLane(st);
-    if (!addLane(st, base)) return;
-    st.mainLane = base;
-    const onBeat = st.phraseRow % st.snap === 0;
-    const downbeat = st.phraseRow % st.barRows === 0;
-    let size = 1;
-    if (onBeat) {
-        size = 2 + (random() < 0.3 + 0.5 * st.d ? 1 : 0);
-        if (downbeat && st.d > 0.6 && random() < 0.5) size++;
-        // Outside 4K a chordstream chord is normally 3+ notes.
-        if (st.keymode > 4 && size < 3) size = 3;
-        if (st.d > 0.5) size = Math.max(size, 3);
-        if (size > st.keymode) size = st.keymode;
-        if (size > 4) size = 4;
-    } else if (st.snap >= 2 && st.phraseRow % (st.snap >> 1) === 0 && st.d > 0.55 && random() < 0.2 + 0.3 * st.d) {
-        size = 2;
-    }
-    if (size > 1) addChord(st, base, size, 0.15);
-}
-
-function rowJacks(st) {
-    if (st.jackLeft > 0) {
-        if (addLane(st, st.jackLane)) {
-            st.mainLane = st.jackLane;
-            st.jackLeft--;
-        } else {
-            st.jackLeft = 0;
-        }
-        return;
-    }
-    if (st.jackCooldown > 0) {
-        st.jackCooldown--;
-        const lane = nextStreamLane(st);
-        if (addLane(st, lane)) st.mainLane = lane;
-        return;
-    }
-    const prevHand = st.jackPrevLane >= 0 ? laneHand(st, st.jackPrevLane) : 2;
-    const hand = prevHand === 0 ? 1 : prevHand === 1 ? 0 : (random() < 0.5 ? 0 : 1);
-    let lane = pickLaneInHand(st, hand, st.lastLane, st.jackPrevLane);
-    if (lane < 0) lane = pickBalancedLane(st, st.lastLane, st.jackPrevLane);
-    if (lane < 0) return;
-    st.jackLane = lane;
-    st.jackPrevLane = lane;
-    st.jackLeft = 2 + Math.round(st.d * 3);
-    st.jackCooldown = st.d < 0.3 ? 2 : 1;
-    if (addLane(st, lane)) {
-        st.mainLane = lane;
-        st.jackLeft--;
-    }
-}
-
-function pickChordjack(st, size) {
-    const keep = st.cjCount > 0 && random() < 0.55 ? Math.min(st.cjCount, size - 1) : 0;
-    let n = 0;
-    for (let i = 0; i < keep; i++) {
-        const lane = st.cjLanes[i];
-        if (st.cjLaneAge[lane] >= 4) continue;
-        if (!laneBusy(st, lane) && !hasLane(st, lane) && addLane(st, lane)) {
-            st.cjLanes[n++] = lane;
-        }
-    }
-    while (n < size) {
-        let lane = n === 0 ? pickBalancedLane(st, st.lastLane, -1) : pickChordLane(st, st.cjLanes[0], n === 1, 0.5);
-        if (lane < 0) break;
-        if (!addLane(st, lane)) break;
-        st.cjLanes[n++] = lane;
-    }
-    st.cjCount = n;
-    if (n > 0) st.mainLane = st.cjLanes[0];
-}
-
-function updateChordjackAge(st) {
-    for (let lane = 0; lane < st.keymode; lane++) {
-        if (hasLane(st, lane)) st.cjLaneAge[lane]++;
-        else st.cjLaneAge[lane] = 0;
-    }
-}
-
-function rowChordjack(st) {
-    if (st.cjLeft > 0) {
-        let emitted = false;
-        for (let i = 0; i < st.cjCount; i++) if (addLane(st, st.cjLanes[i])) emitted = true;
-        if (emitted) {
-            st.mainLane = st.cjLanes[0];
-            st.cjLeft--;
-        } else {
-            st.cjLeft = 0;
-        }
-        updateChordjackAge(st);
-        return;
-    }
-    if (st.cjCooldown > 0) {
-        st.cjCooldown--;
-        const lane = nextStreamLane(st);
-        if (addLane(st, lane)) st.mainLane = lane;
-        updateChordjackAge(st);
-        return;
-    }
-    const size = st.d < 0.3 ? 2 : st.d < 0.7 ? (random() < 0.5 ? 2 : 3) : 3;
-    pickChordjack(st, Math.min(size, st.keymode));
-    st.cjLeft = 1 + Math.round(st.d * 1.5);
-    st.cjCooldown = st.d < 0.4 ? 2 : 1;
-    st.cjLeft--;
-    updateChordjackAge(st);
-}
-
-function rowTrill(st) {
-    if (st.trillRest > 0) {
-        st.trillRest--;
-        st.allowEmpty = true;
-        return;
-    }
-    if (st.trillRowsLeft <= 0) {
-        pickTrillPair(st);
-        st.trillRowsLeft = st.snap * (st.d < 0.35 ? 1 : st.d < 0.75 ? 2 : 3);
-        st.trillToggle = random() < 0.5 ? 0 : 1;
-        if (st.d < 0.3) st.trillRest = st.snap;
-    }
-    const lane = st.trillToggle ? st.trillA : st.trillB;
-    st.trillToggle ^= 1;
-    st.trillRowsLeft--;
-    if (addLane(st, lane)) {
-        st.mainLane = lane;
-    } else {
-        const alt = lane === st.trillA ? st.trillB : st.trillA;
-        if (addLane(st, alt)) st.mainLane = alt;
-    }
-}
-
-function rowBracket(st) {
-    const onBeat = st.phraseRow % st.snap === 0;
-    if (st.bracketMode === 0) {
-        const l = st.bracketToggle ? st.bracketA2 : st.bracketA1;
-        const r = st.bracketToggle ? st.bracketB2 : st.bracketB1;
-        st.bracketToggle ^= 1;
-        addLane(st, l);
-        addLane(st, r);
-        st.mainLane = l;
-        if (onBeat && st.d > 0.75 && st.keymode % 2 === 1 && random() < 0.3) {
-            addLane(st, st.leftCount);
-        }
-    } else {
-        const played = st.bracketToggle ? 1 : 0;
-        const a = st.bracketToggle ? st.bracketA1 : st.bracketB1;
-        const b = st.bracketToggle ? st.bracketA2 : st.bracketB2;
-        st.bracketToggle ^= 1;
-        addLane(st, a);
-        addLane(st, b);
-        st.mainLane = a;
-        if (onBeat && st.d > 0.6 && random() < 0.2 + 0.3 * st.d) {
-            const extra = pickLaneInHand(st, 1 - played, a, b);
-            if (extra >= 0) addLane(st, extra);
-        }
-    }
-}
-
-function rowAnchor(st) {
-    const include = st.d >= 0.5 || st.phraseRow % 2 === 0 || random() < 0.6;
-    if (include) addLane(st, st.anchorLane);
-    let lane = nextStreamLane(st);
-    if (lane === st.anchorLane) {
-        lane = nextStreamLane(st);
-    }
-    if (lane >= 0 && lane !== st.anchorLane) {
-        addLane(st, lane);
-        st.mainLane = lane;
-    }
-    if (st.phraseRow % st.snap === 0 && st.d > 0.6 && random() < 0.35) {
-        const extra = pickChordLane(st, st.mainLane, true, 0.2);
-        if (extra >= 0) addLane(st, extra);
-    }
-}
-
-function rowRandom(st) {
-    const restChance = 0.28 * (1 - st.d);
-    if (random() < restChance) {
-        st.allowEmpty = true;
-        return;
-    }
-    const onBeat = st.phraseRow % st.snap === 0;
-    const downbeat = st.phraseRow % st.barRows === 0;
-    let size = 1;
-    if (onBeat && random() < 0.15 + 0.6 * st.d) size = 2;
-    if (downbeat && st.d > 0.55 && random() < 0.35 + 0.4 * st.d) size = 3;
-    if (downbeat && st.d > 0.9 && random() < 0.35) size = 4;
-    if (size > st.keymode) size = st.keymode;
-    const base = pickBalancedLane(st, st.lastLane, -1);
-    if (base < 0) {
-        st.allowEmpty = true;
-        return;
-    }
-    addLane(st, base);
-    st.mainLane = base;
-    if (size > 1) addChord(st, base, size, 0.5);
-}
-
-function startLnHolds(st) {
-    const holdBeats = 2 + ((random() * (2 + st.d * 3)) | 0);
-    const holdRows = Math.max(1, Math.round(holdBeats * st.snap));
-    const want = st.d < 0.35 ? 1 : random() < 0.35 + 0.4 * st.d ? 2 : 1;
-    let n = 0;
-    for (let i = 0; i < want && n < 2; i++) {
-        const hand = i === 0 ? 0 : 1;
-        const lane = pickLaneInHand(st, hand, n > 0 ? st.holdLanes[0] : -1, -1);
-        if (lane >= 0) st.holdLanes[n++] = lane;
-    }
-    if (n === 0) {
-        const lane = fallbackLane(st, -1);
-        if (lane >= 0) st.holdLanes[n++] = lane;
-    }
-    st.holdCount = n;
-    st.holdStartRow = st.row;
-    st.holdUntilRow = st.row + holdRows;
-    st.holdSteps = holdRows;
-    st.isLongNote = true;
-    for (let i = 0; i < n; i++) addLane(st, st.holdLanes[i]);
-}
-
-function rowLnHold(st) {
-    if (st.holdCount === 0 || st.row >= st.holdUntilRow) startLnHolds(st);
-    if (st.row === st.holdStartRow) return;
-    let taps = st.d > 0.55 ? (random() < 0.55 ? 1 : 2) : random() < 0.45 ? 1 : 0;
-    for (let i = 0; i < taps; i++) {
-        const hand = random() < 0.5 ? 0 : 1;
-        let lane = pickLaneInHand(st, hand, -1, -1);
-        if (lane < 0) lane = pickBalancedLane(st, -1, -1);
-        if (lane >= 0) addLane(st, lane);
-    }
-    if (st.count === 0) st.allowEmpty = true;
-}
-
-function rowLnStream(st) {
-    const holdRows = Math.max(1, Math.round(st.snap / 2));
-    st.holdSteps = holdRows;
-    st.isLongNote = true;
-    const lane = nextStreamLane(st);
-    if (lane >= 0 && addLane(st, lane)) st.mainLane = lane;
-    if (st.d > 0.55 && random() < 0.3) {
-        const extra = pickLaneInHand(st, random() < 0.5 ? 0 : 1, lane, -1);
-        if (extra >= 0) addLane(st, extra);
-    }
-    if (st.count === 0) {
-        st.holdSteps = 0;
-        st.isLongNote = false;
-        st.allowEmpty = true;
-    }
-}
-
-function rowLnRoll(st) {
-    const holdRows = Math.max(2, Math.round(st.snap * 0.75));
-    st.holdSteps = holdRows;
-    st.isLongNote = true;
-    const lane = nextStreamLane(st);
-    if (lane >= 0 && addLane(st, lane)) st.mainLane = lane;
-    if (st.count === 0) {
-        st.holdSteps = 0;
-        st.isLongNote = false;
-        st.allowEmpty = true;
-    }
-}
-
-function startInverseHold(st) {
-    const hand = random() < 0.5 ? 0 : 1;
-    let lane = pickLaneInHand(st, hand, -1, -1);
-    if (lane < 0) lane = fallbackLane(st, -1);
-    st.invHoldLane = lane;
-    st.invHoldHand = lane >= 0 ? laneHand(st, lane) : 2;
-    st.invHoldUntil = st.row + Math.max(1, st.phraseLen - 1);
-    st.holdSteps = Math.max(1, st.phraseLen - 1);
-    st.isLongNote = true;
-    if (lane >= 0) {
-        addLane(st, lane);
-        st.mainLane = lane;
-    } else {
-        st.holdSteps = 0;
-        st.isLongNote = false;
-    }
-}
-
-function rowLnInverse(st) {
-    if (st.invHoldLane < 0 || st.row >= st.invHoldUntil) {
-        startInverseHold(st);
-        return;
-    }
-    // Taps keep moving while one hand is pinned by the long note.
-    let hand = st.invHoldHand === 0 ? 1 : 0;
-    let lane = -1;
-    if (random() < 0.85) lane = pickLaneInHand(st, hand, -1, -1);
-    if (lane < 0) lane = pickBalancedLane(st, st.invHoldLane, -1);
-    if (lane < 0) {
-        st.allowEmpty = true;
-        return;
-    }
-    if (addLane(st, lane)) st.mainLane = lane;
-    else st.allowEmpty = true;
+function beginPhrase(st) {
+    let type;
+    if (st.baseType === "mixed") type = pickWeightedType(MIX_WEIGHTS, st.keymode, st.d);
+    else type = st.baseType;
+    if (type === "handstream" && st.keymode < 6) type = "jumpstream";
+    if (type === "chordjack" && st.d < 0.5 && st.baseType === "mixed") type = "jacks";
+    if (!PATTERN_GENERATORS[type]) type = "stream";
+    st.prevType = st.type;
+    st.type = type;
+    st.currentType = type;
+    st.phraseRow = 0;
+    st.phraseIndex = 0;
+    st.phraseGap = chooseGap(st);
+    PATTERN_GENERATORS[type](st);
+    st.phraseRow = 0;
+    st.phraseIndex = 0;
 }
 
 function generateRow() {
     const st = patternState;
     if (!st) return rowResult;
+    if (st.phraseIndex >= st.phraseRowCount) beginPhrase(st);
 
-    if (st.phraseRow >= st.phraseLen) beginPhrase(st);
+    const row = st.phraseRows[st.phraseIndex++];
+    const count = row.lanes.length;
+    st.count = count;
+    for (let i = 0; i < count; i++) st.buf[i] = row.lanes[i];
+    if (count > 0) st.lastLane = row.lanes[count - 1];
+
     st.currentType = st.type;
-
-    st.count = 0;
-    st.mainLane = -1;
-    st.allowEmpty = false;
-    st.holdSteps = 0;
-    st.isLongNote = false;
-
-    switch (st.type) {
-        case "stream":
-            rowStream(st);
-            break;
-        case "jumpstream":
-            rowJumpstream(st);
-            break;
-        case "handstream":
-            rowHandstream(st);
-            break;
-        case "chordstream":
-            rowChordstream(st);
-            break;
-        case "jacks":
-            rowJacks(st);
-            break;
-        case "chordjack":
-            rowChordjack(st);
-            break;
-        case "trill":
-            rowTrill(st);
-            break;
-        case "roll":
-            rowRoll(st);
-            break;
-        case "bracket":
-            rowBracket(st);
-            break;
-        case "anchor":
-            rowAnchor(st);
-            break;
-        case "ln_hold":
-            rowLnHold(st);
-            break;
-        case "ln_stream":
-            rowLnStream(st);
-            break;
-        case "ln_roll":
-            rowLnRoll(st);
-            break;
-        case "ln_inverse":
-            rowLnInverse(st);
-            break;
-        case "random":
-        default:
-            rowRandom(st);
-            break;
-    }
-
-    if (st.count === 0 && !st.allowEmpty) {
-        const lane = fallbackLane(st, st.lastLane);
-        if (lane >= 0) {
-            addLane(st, lane);
-            st.mainLane = lane;
-        } else {
-            st.allowEmpty = true;
-        }
-    }
-
-    if (st.holdSteps > 0) {
-        st.isLongNote = true;
-        for (let i = 0; i < st.count; i++) {
-            const lane = st.buf[i];
-            const until = st.row + st.holdSteps;
-            if (until > st.lnFree[lane]) st.lnFree[lane] = until;
-        }
-    }
-
-    st.handRecent[0] *= 0.78;
-    st.handRecent[1] *= 0.78;
-    for (let i = 0; i < st.count; i++) {
-        const h = laneHand(st, st.buf[i]);
-        if (h === 0) st.handRecent[0] += 1;
-        else if (h === 1) st.handRecent[1] += 1;
-        else {
-            st.handRecent[0] += 0.5;
-            st.handRecent[1] += 0.5;
-        }
-    }
-
-    st.prevCount = st.count;
-    for (let i = 0; i < st.count; i++) st.prevLanes[i] = st.buf[i];
-    if (st.mainLane < 0 && st.count > 0) st.mainLane = st.buf[0];
-    if (st.mainLane >= 0) st.lastLane = st.mainLane;
-
     rowResult.lanes = st.buf;
-    rowResult.count = st.count;
-    rowResult.isLongNote = st.isLongNote;
+    rowResult.count = count;
+    rowResult.isLongNote = false;
     rowResult.type = st.type;
-    rowResult.holdSteps = st.isLongNote ? st.holdSteps : 0;
+    rowResult.holdSteps = 0;
 
     st.phraseRow++;
     st.row++;
     return rowResult;
 }
 
+
+// ---------------------------------------------------------------------------
+// Pattern validators. These define the shape of each pattern and are used by
+// the test harness; they are not part of the frame loop.
+// ---------------------------------------------------------------------------
+
+function noteRows(rows) {
+    const out = [];
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i].lanes.length > 0) out.push({ index: i, lanes: rows[i].lanes });
+    }
+    return out;
+}
+
+function hasRunOfSameLane(rows, min) {
+    const notes = noteRows(rows);
+    let lane = -1;
+    let run = 0;
+    for (let i = 0; i < notes.length; i++) {
+        const r = notes[i];
+        if (r.lanes.length === 1 && r.lanes[0] === lane) {
+            run++;
+        } else {
+            lane = r.lanes.length === 1 ? r.lanes[0] : -1;
+            run = lane >= 0 ? 1 : 0;
+        }
+        if (run >= min) return true;
+    }
+    return false;
+}
+
+// A moving run of four or more different single lanes is the stream skeleton
+// that non-stream patterns must never inherit.
+function hasContinuousStreamBackground(rows) {
+    const notes = noteRows(rows);
+    let run = 0;
+    let last = -1;
+    for (let i = 0; i < notes.length; i++) {
+        const r = notes[i];
+        if (r.lanes.length === 1) {
+            if (r.lanes[0] !== last) {
+                run++;
+                last = r.lanes[0];
+            } else {
+                run = 1;
+            }
+        } else {
+            run = 0;
+            last = -1;
+        }
+        if (run >= 4) return true;
+    }
+    return false;
+}
+
+function validateStream(rows) {
+    const notes = noteRows(rows);
+    if (notes.length < 3) return false;
+    for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lanes.length !== 1) return false;
+        if (i > 0 && notes[i].lanes[0] === notes[i - 1].lanes[0]) return false;
+    }
+    const gap = notes[1].index - notes[0].index;
+    for (let i = 2; i < notes.length; i++) {
+        if (notes[i].index - notes[i - 1].index !== gap) return false;
+    }
+    return true;
+}
+
+function validateJumpstream(rows, ctx) {
+    const notes = noteRows(rows);
+    if (notes.length < 4) return false;
+    let chords = 0;
+    const strong = Math.max(1, Math.floor(ctx.snap / 2));
+    for (let i = 0; i < rows.length; i++) {
+        const n = rows[i].lanes.length;
+        if (n > 2) return false;
+        if (n === 2) {
+            chords++;
+            if (i % strong !== 0) return false;
+            if (i + 1 < rows.length && rows[i + 1].lanes.length === 2) return false;
+        }
+    }
+    return chords >= 1 && notes.length > chords;
+}
+
+function validateHandstream(rows, ctx) {
+    const notes = noteRows(rows);
+    if (notes.length < 4) return false;
+    let hands = 0;
+    const strong = Math.max(1, Math.floor(ctx.snap / 2));
+    for (let i = 0; i < rows.length; i++) {
+        const n = rows[i].lanes.length;
+        if (n > 3) return false;
+        if (n >= 2) {
+            if (i % strong !== 0) return false;
+            if (i + 1 < rows.length && rows[i + 1].lanes.length >= 2) return false;
+            if (n === 3) hands++;
+        }
+    }
+    return hands >= 1 && notes.length > hands;
+}
+
+function validateChordstream(rows, ctx) {
+    const notes = noteRows(rows);
+    if (notes.length < 4) return false;
+    let chords = 0;
+    const strong = Math.max(1, Math.floor(ctx.snap / 2));
+    for (let i = 0; i < rows.length; i++) {
+        const n = rows[i].lanes.length;
+        if (n > 4) return false;
+        if (n >= 2) {
+            if (i % strong !== 0) return false;
+            if (i + 1 < rows.length && rows[i + 1].lanes.length >= 2) return false;
+            if (ctx.keymode > 4 && n < 3) return false;
+            chords++;
+        }
+    }
+    return chords >= 1 && notes.length > chords;
+}
+
+function validateJacks(rows) {
+    const notes = noteRows(rows);
+    if (notes.length < 3) return false;
+    for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lanes.length !== 1) return false;
+    }
+    let hasRest = false;
+    for (let i = 0; i < rows.length; i++) if (rows[i].lanes.length === 0) hasRest = true;
+    return hasRest && hasRunOfSameLane(rows, 3) && !hasContinuousStreamBackground(rows);
+}
+
+function validateChordjack(rows) {
+    const notes = noteRows(rows);
+    if (notes.length < 2) return false;
+    for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lanes.length < 2 || notes[i].lanes.length > 4) return false;
+    }
+    let shared = false;
+    for (let i = 1; i < notes.length; i++) {
+        const a = notes[i - 1].lanes;
+        const b = notes[i].lanes;
+        for (let j = 0; j < a.length; j++) {
+            if (b.indexOf(a[j]) >= 0) {
+                shared = true;
+                break;
+            }
+        }
+        if (shared) break;
+    }
+    return shared && !hasContinuousStreamBackground(rows);
+}
+
+function validateTrill(rows) {
+    const notes = noteRows(rows);
+    const n = notes.length;
+    if (n < 3) return false;
+    for (let i = 0; i < n; i++) if (notes[i].lanes.length !== 1) return false;
+    // Partition into segments of >= 3 notes alternating between two lanes.
+    const ok = new Array(n + 1).fill(false);
+    ok[0] = true;
+    for (let i = 0; i < n; i++) {
+        if (!ok[i] || i + 1 >= n) continue;
+        const a = notes[i].lanes[0];
+        const b = notes[i + 1].lanes[0];
+        if (a === b) continue;
+        for (let len = 3; i + len <= n; len++) {
+            const want = ((len - 1) & 1) === 0 ? a : b;
+            if (notes[i + len - 1].lanes[0] !== want) break;
+            ok[i + len] = true;
+        }
+    }
+    return ok[n];
+}
+
+function validateRoll(rows, ctx) {
+    const notes = noteRows(rows);
+    const cols = ctx.keymode;
+    if (notes.length < cols) return false;
+    for (let i = 0; i < notes.length; i++) if (notes[i].lanes.length !== 1) return false;
+    const cycles = Math.floor(notes.length / cols);
+    for (let c = 0; c < cycles; c++) {
+        const seen = new Set();
+        for (let j = 0; j < cols; j++) {
+            const lane = notes[c * cols + j].lanes[0];
+            if (seen.has(lane)) return false;
+            seen.add(lane);
+        }
+    }
+    return true;
+}
+
+function validateBracket(rows, ctx) {
+    const notes = noteRows(rows);
+    if (notes.length < 2) return false;
+    for (let i = 0; i < notes.length; i++) {
+        const lanes = notes[i].lanes;
+        if (lanes.length !== 2) return false;
+        const h0 = lanes[0] < ctx.leftCount ? 0 : lanes[0] >= ctx.rightStart ? 1 : 2;
+        const h1 = lanes[1] < ctx.leftCount ? 0 : lanes[1] >= ctx.rightStart ? 1 : 2;
+        if (h0 !== h1 || h0 === 2) return false;
+    }
+    for (let i = 1; i < notes.length; i++) {
+        const a = notes[i - 1].lanes;
+        const b = notes[i].lanes;
+        if (a[0] === b[0] && a[1] === b[1]) return false;
+    }
+    return true;
+}
+
+function validateAnchor(rows, ctx) {
+    const notes = noteRows(rows);
+    if (notes.length < 4) return false;
+    const counts = new Array(ctx.keymode).fill(0);
+    for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lanes.length !== 1) return false;
+        counts[notes[i].lanes[0]]++;
+    }
+    let maxLane = 0;
+    let maxCount = 0;
+    let secondCount = 0;
+    for (let i = 0; i < counts.length; i++) {
+        if (counts[i] > maxCount) {
+            secondCount = maxCount;
+            maxCount = counts[i];
+            maxLane = i;
+        } else if (counts[i] > secondCount) {
+            secondCount = counts[i];
+        }
+    }
+    if (maxCount / notes.length < 0.35) return false;
+    if (maxCount < secondCount) return false;
+    let run = 0;
+    for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lanes[0] === maxLane) run++;
+        else run = 0;
+        if (run > 1) return false;
+    }
+    return true;
+}
+
+const PATTERN_VALIDATORS = {
+    stream: validateStream,
+    jumpstream: validateJumpstream,
+    handstream: validateHandstream,
+    chordstream: validateChordstream,
+    jacks: validateJacks,
+    chordjack: validateChordjack,
+    trill: validateTrill,
+    roll: validateRoll,
+    bracket: validateBracket,
+    anchor: validateAnchor,
+};
+
+function patternContext(st) {
+    return {
+        snap: st.snap,
+        keymode: st.keymode,
+        leftCount: st.leftCount,
+        rightStart: st.rightStart,
+    };
+}
+
+function validatePattern(type, rows, ctx) {
+    const fn = PATTERN_VALIDATORS[type];
+    return fn ? fn(rows, ctx) : true;
+}
 
 // =============================================================================
 // 8. JUDGEMENT
@@ -1582,7 +1570,7 @@ function startSession() {
     session = {
         startTime,
         beat,
-        step: beat / settings.snap,
+        step: beat / patternState.snap,
         noteStart: startTime + 4 * beat,   // 4 beat intro
         genIndex: 0,
         metronomeIndex: 0,

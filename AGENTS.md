@@ -61,24 +61,32 @@ works; serving it statically works too. Keep it that way.
 
 ## Pattern generator
 
-- One phrase is one bar: `4 * snap` rows. Every type holds its shape for a whole phrase. `mixed`
-  and `ln_mixed` pick a new sub-pattern only at a phrase boundary.
-- `diff` 1-10 maps to `d = (diff - 1) / 9` and changes chord frequency and size, jack length and
-  density, not just a chord coin.
-- Chords land on beat rows (`row % snap === 0`), strongest on the downbeat, and are split across
-  hands. Streams keep a persistent stair/cycle/split direction and mirror to the other hand when
-  one hand would run longer than four notes.
-- Stream = single notes only. Jumpstream = stream with jumps on beats. Handstream = singles,
-  doubles and hands (3-note chords) on beats. Chordstream = 2-4 note chords on every beat over a
-  stream. Jacks/minijacks = repeated-lane bursts with a cooldown. Chordjack = repeated or
-  evolving chords. Trill = two alternating lanes for a phrase. Roll = directional adjacent-lane
-  movement. Bracket = one-hand two-note chords alternating hands. Anchor = one lane repeated
-  inside a moving pattern.
-- Holds own their lane until `row + holdSteps`. `generateRow` returns per-row `count` and
-  `holdSteps`; the frame loop builds `endTime` from `holdSteps * step`, never a fixed length.
+- Tap notes only. LN pattern types were removed for now and need a separate hold-note rewrite.
+- One phrase is one bar: `4 * snap` rows. `mixed` picks a new sub-pattern only at a phrase boundary.
+  Every type keeps its shape for the whole phrase.
+- `diff` 1-10 maps to `d = (diff - 1) / 9`. It controls the share of 1/16 bursts, chord size and
+  chord frequency, jack burst and rest length, trill segment length and pair changes, and anchor
+  tightness. It is not just a chord coin.
+- Default density is 1/8 (`gap = snap / 2`), with 1/16 bursts (`gap = snap / 4`) that become common
+  at high difficulty. Empty rows are rests and are normal.
+- Stream: singles only at one constant gap, with no same-lane repeats. Jumpstream: stream plus jumps
+  on 1/1 or 1/2, never two adjacent chords and never more than 2 notes. Handstream: stream plus
+  hands (3-note chords) on 1/1 or 1/2, with occasional jumps. Chordstream: singles between 2-4 note
+  chords on 1/1 or 1/2, using 3+ note chords outside 4K.
+- Jacks: isolated 3-7 note same-lane bursts, each in a new lane, separated by rests. No stream
+  background. Chordjack: dense repeated or evolving 2-4 note chords that keep 1-3 lanes between rows,
+  with minijacks and longjacks; no stream filler. `mixed` only picks chordjacks at higher difficulty.
+- Trill: segments of 3+ notes alternating between exactly two lanes; the pair may change between
+  segments. Roll: explicit cycles of `keymode` notes that use every lane once (ascending,
+  descending, inside-out or rotated); it does not use the stream walker.
+- Bracket: two-note chords on adjacent lanes within one hand, alternating hands. No cross-hand
+  jumps. Anchor: one lane on every second note inside a moving walk around it, for a 35-50% share of
+  the phrase.
+- Each type has its own phrase generator and a validator in `index.js`. `pattern-tests.js` runs the
+  validators across keymodes, snaps and difficulties. Keep `generateRow` allocation-free: reuse the
+  phrase row buffers, lane buffer and result object.
 - The generator snapshots keymode, snap, diff and type at session start, so moving a slider
   mid-run cannot corrupt the current phrase.
-- Keep `generateRow` allocation-free: reuse the lane buffer, the result object and typed arrays.
 
 ## UI
 

@@ -6,10 +6,9 @@ A little browser thing for warming up your osu!mania fingers. Pick a pattern, tu
 
 ## What’s in it
 
-- 4–10 keys, with these pattern styles:
-  - **Rice:** streams, jumpstreams, handstreams, chordstreams, jacks, chordjacks, trills,
+- 4-10 keys, with these pattern styles:
+  - streams, jumpstreams, handstreams, chordstreams, jacks, chordjacks, trills,
     rolls/stairs, brackets, anchors
-  - **Long notes:** holds, LN streams, LN rolls, LN inverse
 - Set your BPM, scroll speed, snap, difficulty, and session length
 - Difficulty controls how dense the pattern is: chord frequency and size, jack length, and note
   density all scale with it
@@ -24,6 +23,8 @@ Hit **Enter** to start, then use the lane keys shown on the left. **Esc** stops 
 
 ## Running it yourself
 
-Open [`index.html`](index.html). That’s the whole app: no build step, dependencies, or setup. A static file server works too.
+Open [`index.html`](index.html). That's the whole app: no build step, dependencies, or setup. A static file server works too.
+
+Pattern-generator tests: `node pattern-tests.js` (Node only, nothing to install).
 
 The [lazer notes](LAZER_NOTES.md) explain which osu!lazer behaviours the trainer follows. It’s a finger trainer, so it doesn’t load songs or beatmaps.
